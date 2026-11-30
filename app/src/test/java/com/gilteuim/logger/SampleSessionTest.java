@@ -62,6 +62,7 @@ public class SampleSessionTest {
                 f.wifi.write(Csv.wifiRow(id, rcv, (rcv - 800_000_000L) / 1000L, h.hash("aa:bb:cc:dd:ee:0" + a), -50 - a * 5, 5180, a == 0));
             }
         }
+        f.scans.write(Csv.scanRow(5, start + 45_000_000_000L, start + 51_000_000_000L, "lobby_mark", true, "ok"));
         f.scans.write(Csv.scanRow(4, start + 50_000_000_000L, -1, "active", false, "startscan_false"));
         f.closeAll();
 

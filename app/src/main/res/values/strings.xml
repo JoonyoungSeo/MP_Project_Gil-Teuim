@@ -51,6 +51,8 @@
     <string name="btn_end">끝</string>
     <string name="btn_stop_session">세션 종료</string>
     <string name="stats_fmt">센서 %1$d행 · Wi-Fi %2$d행 · 스캔 %3$d회 · 공백 %4$d</string>
+    <string name="btn_lobby">로비 도착 (Wi-Fi 스캔 요청)</string>
+    <string name="lobby_msg_fmt">로비 도착 %1$d회 · 마지막: %2$s</string>
     <string name="label_note">라벨 입력 시각은 분석 특징에서 제외됩니다. 비탑승(대기/통과/일반)도 같은 버튼으로 마킹하세요.</string>
     <string name="marking_fmt">마킹 중: %1$s</string>
 

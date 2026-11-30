@@ -25,6 +25,8 @@ public final class AppState {
     public static volatile String openEventKind = null;
     public static volatile long gapCount = 0;
     public static volatile boolean reduced = false;
+    public static volatile String lobbyMarkMsg = "";
+    public static volatile int lobbyMarkCount = 0;
 
     public static void install(Application app) {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {

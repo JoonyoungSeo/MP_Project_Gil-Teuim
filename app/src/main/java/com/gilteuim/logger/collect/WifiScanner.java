@@ -38,6 +38,7 @@ public final class WifiScanner {
 
     private long scanCounter = 0;
     private long pendingId = -1, pendingReqNs = 0;
+    private String pendingSource = "active";
     private long lastResultRecvNs = 0;
     public volatile int scanRecords = 0;
     public volatile long wifiRows = 0;
@@ -81,7 +82,7 @@ public final class WifiScanner {
         try { ctx.unregisterReceiver(receiver); } catch (IllegalArgumentException ignored) { }
         checkTimeout();
         if (pendingId >= 0) {
-            writeScan(pendingId, pendingReqNs, -1, "active", false, "aborted_at_stop");
+            writeScan(pendingId, pendingReqNs, -1, pendingSource, false, "aborted_at_stop");
             pendingId = -1;
         }
     }
@@ -92,16 +93,27 @@ public final class WifiScanner {
         if (lastResultRecvNs == 0 || (now - lastResultRecvNs) / 1_000_000L >= STALE_MS) requestScan("mark");
     }
 
+    /** "로비 도착" 버튼: 신선한 스캔 확보용. 토큰 버킷 준수, scans.csv source=lobby_mark. 결과 문자열은 UI 표시용. */
+    public String requestLobbyMark() {
+        return requestScan("lobby_mark");
+    }
+
     @SuppressLint({"MissingPermission", "deprecation"})
-    private void requestScan(String why) {
-        if (wm == null || pendingId >= 0) return;
-        if (!AppState.isForeground()) return;
+    private String requestScan(String why) {
+        final String src = "lobby_mark".equals(why) ? "lobby_mark" : "active";
+        if (wm == null) return "wifi_unavailable";
+        if (!AppState.isForeground()) return "background_no_active_scan";
+        if (pendingId >= 0) {
+            // 이미 진행 중인 요청의 결과가 곧 도착 → 그 결과를 lobby_mark 로 표시
+            if ("lobby_mark".equals(src)) pendingSource = src;
+            return "pending";
+        }
         long nowNs = SystemClock.elapsedRealtimeNanos();
         long nowMs = SystemClock.elapsedRealtime();
         long id = ++scanCounter;
         if (!bucket.tryAcquire(nowMs)) {
-            writeScan(id, nowNs, -1, "active", false, "bucket_denied");
-            return;
+            writeScan(id, nowNs, -1, src, false, "bucket_denied");
+            return "bucket_denied:" + (bucket.msUntilAvailable(nowMs) / 1000 + 1) + "s";
         }
         Prefs.saveBucket(ctx);
         activeRequests++;
@@ -109,20 +121,22 @@ public final class WifiScanner {
         try {
             ok = wm.startScan();
         } catch (SecurityException e) {
-            writeScan(id, nowNs, -1, "active", false, "no_permission");
-            return;
+            writeScan(id, nowNs, -1, src, false, "no_permission");
+            return "no_permission";
         }
         if (!ok) {
-            writeScan(id, nowNs, -1, "active", false, "startscan_false");
-            return;
+            writeScan(id, nowNs, -1, src, false, "startscan_false");
+            return "startscan_false";
         }
         pendingId = id;
         pendingReqNs = nowNs;
+        pendingSource = src;
+        return "requested";
     }
 
     private void checkTimeout() {
         if (pendingId >= 0 && (SystemClock.elapsedRealtimeNanos() - pendingReqNs) / 1_000_000L > REQUEST_TIMEOUT_MS) {
-            writeScan(pendingId, pendingReqNs, -1, "active", false, "timeout");
+            writeScan(pendingId, pendingReqNs, -1, pendingSource, false, "timeout");
             pendingId = -1;
         }
     }
@@ -134,7 +148,7 @@ public final class WifiScanner {
         String source;
         long reqNs;
         if (pendingId >= 0) {
-            id = pendingId; source = "active"; reqNs = pendingReqNs; pendingId = -1;
+            id = pendingId; source = pendingSource; reqNs = pendingReqNs; pendingId = -1;
         } else {
             id = ++scanCounter; source = "passive"; reqNs = -1;
         }

@@ -165,10 +165,13 @@ def check_wifi(wifi_text, scans_text, meta, rep):
     w["scans"] = len(srows)
     w["scan_status"] = dict(Counter(r[5] for r in srows if len(r) == 6))
     w["scan_source"] = dict(Counter(r[3] for r in srows if len(r) == 6))
+    for r in srows:
+        if len(r) == 6 and r[3] not in ("active", "passive", "lobby_mark"):
+            rep.err(f"scans.csv: 알 수 없는 source {r[3]}")
     active = [r for r in srows if len(r) == 6 and r[3] == "active" and r[1]]
     if active:
         # 능동 요청 시각 간격 점검: 120초 내 4회 이하
-        ts = sorted(int(r[1]) for r in active if r[5] != "bucket_denied")
+        ts = sorted(int(r[1]) for r in srows if len(r) == 6 and r[3] in ("active", "lobby_mark") and r[1] and r[5] != "bucket_denied")
         worst = 0
         for i, t0 in enumerate(ts):
             worst = max(worst, sum(1 for t in ts[i:] if t - t0 < 120e9))

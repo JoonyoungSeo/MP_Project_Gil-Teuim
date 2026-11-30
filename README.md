@@ -23,7 +23,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 | 화면 | 내용 |
 |---|---|
 | 홈 | 건물 선택(기본 프리셋 3개 + 사용자 추가), 시작 층/로비, 휴대 방식(hand_view/hand_swing/pocket/bag), 데이터 분할 split_role(train/val/test_internal/test_external), 세션 시작 |
-| 수집 중 | 경과·행 수·공백 수, 종류 선택(엘리베이터/에스컬레이터/무빙워크/계단/대기/통과/일반) + 큰 [시작]/[끝], 세션 종료 |
+| 수집 중 | 경과·행 수·공백 수, **[로비 도착] 버튼(Wi-Fi 스캔 요청 전용)**, 종류 선택(엘리베이터/에스컬레이터/무빙워크/계단/대기/통과/일반) + 큰 [시작]/[끝], 세션 종료 |
 | 세션 | 목록·체크 → ZIP 만들기(저장 SAF / 공유 / `adb pull`), 탭 → 타임라인 편집기, 길게 누르면 삭제 |
 | 편집기 | 기압·가속도 크기 그래프(핀치 줌·드래그), 이벤트 띠 탭 선택, 경계 ±0.1/±1.0 s, 층·로비·방향·휴대·불확실도, 음성 동기 환산, 저장=revision 추가 |
 | 진단 | ① 스냅샷 ② 60초 실효 Hz ③ 화면 꺼짐 N분 ④ Wi-Fi 0·31·62·93·124초 실측 → JSON/요약 CSV ZIP |
@@ -99,6 +99,12 @@ python3 tools/validate_session.py session.zip [session2.zip | 세션폴더 ...] 
 Wi-Fi 관측 나이 분포(5 s 초과 비율), ap_id 가 원 BSSID 형식이 아닌지, 능동 요청 120 s 내 ≤4회를 검사한다. 오류 시 종료 코드 1.
 샘플: `./gradlew test` 가 실제 writer 로 `app/build/sample/sample_session.zip` 을 만든다 →
 `python3 tools/validate_session.py app/build/sample/sample_session.zip`.
+
+## [로비 도착] 버튼 (로비 재식별용 승차 전 Wi-Fi 관측)
+승차 순간에 [시작]을 누르면 스캔 결과가 승차 후에 도착한다. 그래서 **승강장(로비)에 도착했을 때 [로비 도착]을 먼저** 눌러 신선한 스캔을 확보한다(스캔 완료까지 약 6초).
+- **탑승·비탑승(wait/pass) 모두 같은 방식**으로, 승강장에 도착할 때마다 누른다(동작 단서 누출 방지). 일반 비탑승(ordinary)은 선택.
+- 스캔 요청 전용이다: `events.csv` 라벨에는 영향이 없고 `scans.csv` 에 `source=lobby_mark` 행으로 남는다. 토큰 버킷(120 s 내 4회)을 지키며, 한도에 걸리면 `status=bucket_denied` 로 기록되고 화면에 대기 시간이 표시된다. 앱이 전경(화면 켬)일 때만 동작(손 휴대 세션용).
+- 이미 진행 중인 스캔이 있으면 그 결과가 `lobby_mark` 로 표시된다.
 
 ## Wi-Fi 스캔 정책
 수동 `SCAN_RESULTS_AVAILABLE_ACTION` 수신은 세션 내내. 능동 `startScan()` 은 토큰 버킷(**120 s 내 4회 이하**, 소비 토큰이 정확히 120 s 후 반환,

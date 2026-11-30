@@ -20,7 +20,7 @@ public class CollectActivity extends BaseActivity {
             R.id.kind_wait, R.id.kind_pass, R.id.kind_ordinary};
     private static final String[] KINDS = {"elevator", "escalator", "moving_walk", "stairs", "wait", "pass", "ordinary"};
     private final Handler h = new Handler(Looper.getMainLooper());
-    private TextView timer, stats, marking, reduced;
+    private TextView timer, stats, marking, reduced, lobbyMsg;
     private ChipGroup kindGroup;
     private MaterialButton btnStart, btnEnd;
     private boolean everRan;
@@ -35,6 +35,7 @@ public class CollectActivity extends BaseActivity {
                 marking.setText(k == null ? "" : getString(R.string.marking_fmt, k));
                 btnStart.setEnabled(k == null);
                 btnEnd.setEnabled(k != null);
+                lobbyMsg.setText(AppState.lobbyMarkCount == 0 ? "" : getString(R.string.lobby_msg_fmt, AppState.lobbyMarkCount, AppState.lobbyMarkMsg));
                 reduced.setVisibility(AppState.reduced ? View.VISIBLE : View.GONE);
             } else if (everRan) {
                 finish();
@@ -53,6 +54,7 @@ public class CollectActivity extends BaseActivity {
         stats = findViewById(R.id.stats);
         marking = findViewById(R.id.marking);
         reduced = findViewById(R.id.reduced);
+        lobbyMsg = findViewById(R.id.lobby_msg);
         kindGroup = findViewById(R.id.kind_group);
         btnStart = findViewById(R.id.btn_mark_start);
         btnEnd = findViewById(R.id.btn_mark_end);
@@ -70,6 +72,8 @@ public class CollectActivity extends BaseActivity {
             startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_MARK_END)
                     .putExtra(CollectionService.EXTRA_T_NS, t));
         });
+        findViewById(R.id.btn_lobby).setOnClickListener(v ->
+                startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_LOBBY_MARK)));
         findViewById(R.id.btn_stop).setOnClickListener(v -> {
             startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_STOP));
             everRan = true;

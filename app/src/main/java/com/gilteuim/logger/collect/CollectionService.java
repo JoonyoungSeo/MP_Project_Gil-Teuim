@@ -45,6 +45,7 @@ public class CollectionService extends Service {
     public static final String ACTION_START = "com.gilteuim.logger.START";
     public static final String ACTION_STOP = "com.gilteuim.logger.STOP";
     public static final String ACTION_MARK_START = "com.gilteuim.logger.MARK_START";
+    public static final String ACTION_LOBBY_MARK = "com.gilteuim.logger.LOBBY_MARK";
     public static final String ACTION_MARK_END = "com.gilteuim.logger.MARK_END";
     public static final String EXTRA_BUILDING_ID = "building_id";
     public static final String EXTRA_BUILDING_CODE = "building_code";
@@ -95,6 +96,10 @@ public class CollectionService extends Service {
             finishSession("completed");
         } else if (ACTION_MARK_START.equals(a)) {
             markStart(intent.getStringExtra(EXTRA_KIND), intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
+        } else if (ACTION_LOBBY_MARK.equals(a)) {
+            // 스캔 요청 전용: events.csv 라벨에는 영향 없음
+            AppState.lobbyMarkCount++;
+            AppState.lobbyMarkMsg = wifi == null ? "reduced_mode_no_wifi" : wifi.requestLobbyMark();
         } else if (ACTION_MARK_END.equals(a)) {
             markEnd(intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
         }
