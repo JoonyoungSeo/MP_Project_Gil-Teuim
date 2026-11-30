@@ -25,7 +25,7 @@ public class CoreTest {
         TokenBucket b = new TokenBucket(4, 120_000);
         for (int i = 0; i < 4; i++) assertTrue(b.tryAcquire(i * 10_000L));
         assertFalse(b.tryAcquire(119_999));
-        assertEquals(1, b.msUntilAvailable(119_000));
+        assertEquals(1000, b.msUntilAvailable(119_000));
         assertTrue(b.tryAcquire(120_000));
         assertFalse(b.canAcquire(120_001));
     }
