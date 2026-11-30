@@ -320,3 +320,58 @@ def test_round3_mixed_split_bootstrap1_plot_zero_exposure_fp_and_empty_unlocked_
     assert "INCONCLUSIVE" in rep_txt
     assert "잠금 중 (`LOCKED`)" not in rep_txt
 
+
+def test_round4_gap_aware_diffs_integrals_and_pooled_fp_preserved() -> None:
+    """Verify gap-aware diff/integral skips 0.8 s dropouts, and pooled pt_fp is preserved when CI draws=0."""
+    from analysis.features import _safe_diff_stats, _safe_trapezoidal_integral, _safe_vec_diff_mean
+    from analysis.schema import EventRecord, PredictedEvent, SessionData, SessionQuality, WindowRecord
+
+    # 1. Two 0.5 s blocks separated by a 0.8 s dropout (t=0.0..0.49 and t=1.30..1.79)
+    t_a = np.arange(50, dtype=np.float64) * 0.01
+    t_b = 1.30 + np.arange(50, dtype=np.float64) * 0.01
+    t_s = np.concatenate([t_a, t_b])
+    # Constant 1.0 in block A, constant 10.0 in block B -> adjacent diff is 0.0 everywhere, jump is ONLY across gap!
+    x = np.concatenate([np.ones(50), np.full(50, 10.0)])
+    d_abs, d_std = _safe_diff_stats(t_s, x)
+    assert d_abs == 0.0 and d_std == 0.0
+
+    v = np.column_stack([x, np.zeros_like(x), np.zeros_like(x)])
+    assert _safe_vec_diff_mean(t_s, v) == 0.0
+
+    # Constant 2.0 across two 0.49 s observed spans (total observed dt = 0.98 s, NOT 1.79 s!)
+    az = np.full(100, 2.0)
+    integ = _safe_trapezoidal_integral(t_s, az)
+    assert abs(integ - 2.0 * 0.98) < 1e-9
+
+    # 2. Pooled pt_fp preserved when B=1 draw selects only the ride-only session
+    t0 = 100_000_000_000
+    s_ro = SessionData(
+        "s0_ride_only", "ganseok_stn", "ganseok_stn", "ganseok_stn", "2026-12-09T10:00:00+09:00", "2026-12-09",
+        "1", "", "pocket", t0, t0 + 2_000_000_000, "completed", "test_external", {}, {},
+        [EventRecord("e1", "s0_ride_only", t0, t0 + 2_000_000_000, "elevator", "elevator")], [], [], SessionQuality(), True,
+    )
+    s_nr = SessionData(
+        "s1_non_ride", "ganseok_stn", "ganseok_stn", "ganseok_stn", "2026-12-10T10:00:00+09:00", "2026-12-10",
+        "1", "", "pocket", t0, t0 + 2_000_000_000, "completed", "test_external", {}, {},
+        [], [], [], SessionQuality(), True,
+    )
+    ws = [
+        WindowRecord("s0_ride_only", "ganseok_stn", "test_external", 0, t0, t0 + 2_000_000_000, t0 + 1_000_000_000, 0, 200, "elevator", "elevator", "e1", False, False),
+        WindowRecord("s1_non_ride", "ganseok_stn", "test_external", 0, t0, t0 + 2_000_000_000, t0 + 1_000_000_000, 0, 200, "ordinary", "neither", None, False, False),
+    ]
+    # Find a seed where rng.integers(0, 2, size=2) draws [0, 0] (only ride-only session)
+    chosen_seed = None
+    for cand_seed in range(100):
+        if np.all(np.random.default_rng(cand_seed).integers(0, 2, size=2) == 0):
+            chosen_seed = cand_seed
+            break
+    assert chosen_seed is not None
+    fp_a = {"s1_non_ride": [PredictedEvent("s1_non_ride", "elevator", t0, t0 + 2_000_000_000, 0.9, 1, t0 + 2_000_000_000)]}
+    boot = paired_session_bootstrap(
+        [s_ro, s_nr], ws, np.array([1, 1]), np.array([1, 0]), fp_a, {}, n_bootstrap=1, seed=chosen_seed
+    )
+    assert boot["fp_hr_diff"]["n_valid_draws"] == 0
+    assert boot["fp_hr_diff"]["ci_low"] is None
+    assert boot["fp_hr_diff"]["point"] is not None and boot["fp_hr_diff"]["point"] < 0.0
+
+

@@ -160,11 +160,42 @@ def _safe_range(x: np.ndarray) -> float:
     return float(np.max(x) - np.min(x)) if len(x) > 0 else float("nan")
 
 
-def _safe_diff_stats(x: np.ndarray) -> Tuple[float, float]:
+ADJACENT_GRID_MAX_DT_S = 0.015  # 100 Hz grid step is 0.01 s; larger dt indicates a masked gap
+
+
+def _safe_diff_stats(t_s: np.ndarray, x: np.ndarray) -> Tuple[float, float]:
+    """Mean |diff| and std(diff) strictly over adjacent valid 100 Hz grid samples (never bridging gaps)."""
     if len(x) < 2:
         return float("nan"), float("nan")
-    d = np.diff(x)
+    dt = np.diff(t_s)
+    adj = dt <= ADJACENT_GRID_MAX_DT_S
+    if not np.any(adj):
+        return float("nan"), float("nan")
+    d = np.diff(x)[adj]
     return float(np.mean(np.abs(d))), float(np.std(d, ddof=0))
+
+
+def _safe_vec_diff_mean(t_s: np.ndarray, v: np.ndarray) -> float:
+    """Mean 3D vector step norm strictly over adjacent valid 100 Hz grid samples."""
+    if len(v) < 2:
+        return float("nan")
+    dt = np.diff(t_s)
+    adj = dt <= ADJACENT_GRID_MAX_DT_S
+    if not np.any(adj):
+        return float("nan")
+    dv = np.diff(v, axis=0)[adj]
+    return float(np.mean(np.linalg.norm(dv, axis=1)))
+
+
+def _safe_trapezoidal_integral(t_s: np.ndarray, x: np.ndarray) -> float:
+    """Trapezoidal integral strictly over adjacent valid 100 Hz grid intervals (never counting gaps)."""
+    if len(x) < 2:
+        return float("nan")
+    dt = np.diff(t_s)
+    adj = dt <= ADJACENT_GRID_MAX_DT_S
+    if not np.any(adj):
+        return float("nan")
+    return float(np.sum(0.5 * (x[:-1][adj] + x[1:][adj]) * dt[adj]))
 
 
 def _gait_band_energy(t_s: np.ndarray, x: np.ndarray) -> float:
@@ -255,16 +286,16 @@ def extract_window_features(
     # ---- Base 9-axis 2 s ----
     t_acc, acc2 = _slice_causal(prep, start_2s, end_i, t_dec, "ACC", prep.acc)
     acc_mag = np.linalg.norm(acc2, axis=1) if len(acc2) > 0 else np.array([], dtype=np.float64)
-    acc_d_abs, acc_d_std = _safe_diff_stats(acc_mag)
-    acc_vec_diff = float(np.mean(np.linalg.norm(np.diff(acc2, axis=0), axis=1))) if len(acc2) >= 2 else float("nan")
+    acc_d_abs, acc_d_std = _safe_diff_stats(t_acc, acc_mag)
+    acc_vec_diff = _safe_vec_diff_mean(t_acc, acc2)
 
     t_gyr, gyr2 = _slice_causal(prep, start_2s, end_i, t_dec, "GYR", prep.gyr)
     gyr_mag = np.linalg.norm(gyr2, axis=1) if len(gyr2) > 0 else np.array([], dtype=np.float64)
-    gyr_d_abs, gyr_d_std = _safe_diff_stats(gyr_mag)
+    gyr_d_abs, gyr_d_std = _safe_diff_stats(t_gyr, gyr_mag)
 
     t_mag, mag2 = _slice_causal(prep, start_2s, end_i, t_dec, "MAG", prep.mag)
     mag_mag = np.linalg.norm(mag2, axis=1) if len(mag2) > 0 else np.array([], dtype=np.float64)
-    mag_d_abs, mag_d_std = _safe_diff_stats(mag_mag)
+    mag_d_abs, mag_d_std = _safe_diff_stats(t_mag, mag_mag)
     mag_delta = float(mag_mag[-1] - mag_mag[0]) if len(mag_mag) >= 2 else float("nan")
 
     feats.extend([
@@ -299,8 +330,7 @@ def extract_window_features(
         az_mean = _safe_mean(az_dyn)
         az_std = _safe_std(az_dyn)
         ah_mean = _safe_mean(ah2)
-        dur_s = float(t_az[-1] - t_az[0]) if len(t_az) >= 2 else 0.0
-        az_int = az_mean * dur_s if np.isfinite(az_mean) and dur_s > 0 else float("nan")
+        az_int = _safe_trapezoidal_integral(t_az, az_dyn)
         ratio = az_std / (ah_mean + 0.25) if np.isfinite(az_std) and np.isfinite(ah_mean) else float("nan")
 
         feats.extend([

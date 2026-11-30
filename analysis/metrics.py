@@ -409,7 +409,7 @@ def paired_session_bootstrap(
         }
     else:
         fp_diff_pack = {
-            "point": None,
+            "point": float(pt_fp) if pt_fp is not None else None,
             "ci_low": None,
             "ci_high": None,
             "excludes_zero": False,
