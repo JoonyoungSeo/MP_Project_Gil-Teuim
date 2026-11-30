@@ -133,6 +133,72 @@ public class CoreTest {
         assertEquals(0, c.gapsOver500InclEdges);
     }
 
+    @Test public void coverageExcludesInteriorSleep() {
+        StreamStats s = new StreamStats();
+        long t = 0;
+        for (int i = 0; i <= 100; i++) { s.add(t, t); t += 10_000_000L; }       // 처음 1 s
+        t = 899_000_000_000L;
+        for (int i = 0; i <= 100; i++) { s.add(t, t); t += 10_000_000L; }       // 끝 1 s, 중간 14분 수면
+        Coverage c = Coverage.of(s, 0, 900_000_000_000L);
+        assertTrue("coverage=" + c.coveragePct, c.coveragePct < 1.0);            // 첫~끝 span 이면 ~100% 로 오판
+        assertTrue(c.gapsOver500InclEdges >= 1);
+        assertTrue(c.maxGapInclEdgesMs > 800_000);
+    }
+
+    @Test public void zipFailsAndDiscardsWhenRequiredFileMissing() throws Exception {
+        java.io.File root = java.nio.file.Files.createTempDirectory("zipt").toFile();
+        java.io.File a = new java.io.File(root, "s1"), b = new java.io.File(root, "s2");
+        for (java.io.File d : new java.io.File[]{a, b}) {
+            d.mkdirs();
+            for (String n : new String[]{"session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv"})
+                java.nio.file.Files.write(new java.io.File(d, n).toPath(), "x\n".getBytes());
+        }
+        java.io.File out = new java.io.File(root, "out.zip");
+        com.gilteuim.logger.collect.ZipExporter.zip(new java.io.File[]{a, b}, out);
+        assertTrue(out.isFile());
+        assertFalse(new java.io.File(root, "out.zip.part").exists());
+        out.delete();
+        assertTrue(new java.io.File(b, "events.csv").delete()); // 내보내기 중 세션이 지워진 상황
+        try {
+            com.gilteuim.logger.collect.ZipExporter.zip(new java.io.File[]{a, b}, out);
+            fail("missing required file must fail");
+        } catch (java.io.IOException expected) {
+            assertTrue(expected.getMessage().contains("events.csv"));
+        }
+        assertFalse(out.exists());
+        assertFalse(new java.io.File(root, "out.zip.part").exists());
+    }
+
+    @Test public void csvStatsFindsLatestScanTimeEvenWithTruncatedTail() throws Exception {
+        java.io.File d = java.nio.file.Files.createTempDirectory("csvs").toFile();
+        java.io.File scans = new java.io.File(d, "scans.csv");
+        java.nio.file.Files.write(scans.toPath(), (Csv.SCANS_HEADER + "\n"
+                + Csv.scanRow(1, 100, 600, "active", true, "ok")
+                + Csv.scanRow(2, 900, -1, "active", false, "startscan_false")   // t_recv 빈 칸
+                + "3,1200,13").getBytes());                                      // 잘린 마지막 행(t_recv 열 일부)
+        long[] st = CsvStats.scan(scans, 1, 2);
+        assertEquals(3, st[0]);
+        assertEquals(1200, st[1]); // 가장 늦게 남은 요청 시각 (센서 마지막 flush 보다 늦을 수 있음)
+        assertEquals(0, CsvStats.scan(new java.io.File(d, "missing.csv"), 1)[0]);
+        assertEquals(1000, RecoverUtil.endNs(10, 500, 800, 1000)); // 스캔 시각이 최댓값이면 그 값이 종료 경계
+    }
+
+    @Test public void writeEventsReplacesAtomicallyAndKeepsHistory() throws Exception {
+        java.io.File d = java.nio.file.Files.createTempDirectory("ev").toFile();
+        com.gilteuim.logger.data.EventEntity e1 = new com.gilteuim.logger.data.EventEntity();
+        e1.eventId = "a"; e1.sessionId = "s"; e1.revision = 1; e1.kind = "wait"; e1.tStartNs = 5; e1.tEndNs = 9;
+        java.util.List<com.gilteuim.logger.data.EventEntity> l = new java.util.ArrayList<>();
+        l.add(e1);
+        com.gilteuim.logger.collect.SessionFiles.writeEvents(d, l);
+        com.gilteuim.logger.data.EventEntity e2 = e1.copy();
+        e2.revision = 2; e2.tStartNs = 6;
+        l.add(e2);
+        com.gilteuim.logger.collect.SessionFiles.writeEvents(d, l);   // 기존 파일 교체
+        java.util.List<String> lines = java.nio.file.Files.readAllLines(new java.io.File(d, "events.csv").toPath());
+        assertEquals(3, lines.size());                                  // 헤더 + revision 1,2 (원본 보존)
+        assertFalse(new java.io.File(d, "events.csv.tmp").exists());
+    }
+
     @Test public void eventBoundsNamesOffendingBoundary() {
         long s0 = 1_000_000_000_000L, e0 = s0 + 60_000_000_000L;
         assertNull(EventBounds.validate(s0 + 1_000_000_000L, s0 + 10_000_000_000L, s0, e0));

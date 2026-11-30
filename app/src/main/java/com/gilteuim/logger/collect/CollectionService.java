@@ -96,7 +96,7 @@ public class CollectionService extends Service {
         if (ACTION_START.equals(a)) {
             if (session == null) startSession(intent);
         } else if (ACTION_STOP.equals(a)) {
-            finishSession("completed");
+            finishSession("completed", false);
         } else if (ACTION_MARK_START.equals(a)) {
             markStart(intent.getStringExtra(EXTRA_KIND), intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
         } else if (ACTION_LOBBY_MARK.equals(a)) {
@@ -155,6 +155,7 @@ public class CollectionService extends Service {
         s.startElapsedNs = SystemClock.elapsedRealtimeNanos();
         s.lastFlushElapsedNs = s.startElapsedNs;
         session = s;
+        AppState.sessionId = id; // 복구 스레드가 이 세션을 aborted 로 오인하지 않도록 DB 삽입 전에 공개
         dao.insertSession(s);
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -169,6 +170,7 @@ public class CollectionService extends Service {
         recorder.start();
         if (locOk) {
             wifi = new WifiScanner(c, files.wifi, files.scans);
+            wifi.errorHook = () -> main.post(this::onWriteFailure);
             wifi.start();
         }
         writeSessionJson("recording");
@@ -187,6 +189,7 @@ public class CollectionService extends Service {
                 long ns = SyncBeep.play();
                 session.syncStartNs = ns;
                 dao.updateSession(session);
+                refreshRecordingJson(); // 이후 프로세스가 죽어도 복구본에 동기음 시각이 남도록
             });
         }
     }
@@ -221,6 +224,11 @@ public class CollectionService extends Service {
     // ---- 쓰기 실패 ----
     private void onWriteFailure() {
         if (session == null || stopping) return;
+        postWriteAlert();
+        finishSession("aborted", false); // 전체 CSV 재집계가 메인 스레드를 막지 않도록 작업 스레드에서 마무리
+    }
+
+    private void postWriteAlert() {
         AppState.errorMsg = getString(R.string.write_failed_msg);
         NotificationChannel ch = new NotificationChannel("alert", getString(R.string.channel_alert), NotificationManager.IMPORTANCE_HIGH);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -228,7 +236,6 @@ public class CollectionService extends Service {
         nm.notify(1003, new NotificationCompat.Builder(this, "alert").setSmallIcon(R.drawable.ic_stat_collect)
                 .setContentTitle(getString(R.string.write_failed_title)).setContentText(getString(R.string.write_failed_msg))
                 .setAutoCancel(true).build());
-        finishSession("aborted");
     }
 
     /** 메인 스레드에서 실행하고 끝날 때까지 기다린다(이미 메인이면 바로 실행). */
@@ -236,25 +243,31 @@ public class CollectionService extends Service {
         if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); return; }
         final java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);
         main.post(() -> { try { r.run(); } finally { l.countDown(); } });
-        try { l.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        // 타임아웃 없이 완료까지 기다린다: 시간 초과가 "파일을 닫아도 된다"는 허가가 되면 pending 스캔 행이 유실된다.
+        // (메인 스레드는 작업 스레드를 기다리지 않으므로 교착 위험 없음)
+        boolean interrupted = false;
+        while (true) {
+            try { l.await(); break; } catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 
     // ---- 종료 ----
-    private synchronized void finishSession(String status) {
+    /** @param sync true 면 호출 스레드에서 바로 마무리(onDestroy 전용), false 면 작업 스레드에서 마무리 */
+    private synchronized void finishSession(String status, boolean sync) {
         if (session == null || stopping) return;
         stopping = true;
         final String st = status;
         final SessionEntity s = session;
         Runnable work = () -> {
-            if ("completed".equals(st) && Prefs.beep(getApplicationContext())) {
+            if (!sync && "completed".equals(st) && Prefs.beep(getApplicationContext())) {
                 s.syncEndNs = SyncBeep.play();
                 try { Thread.sleep(300); } catch (InterruptedException ignored) { }
             }
             doFinish(st);
             main.post(this::stopAll);
         };
-        if (Looper.myLooper() == Looper.getMainLooper() && "completed".equals(st)) worker.execute(work);
-        else work.run();
+        if (sync) work.run(); else worker.execute(work);
     }
 
     private void doFinish(String status) {
@@ -289,10 +302,22 @@ public class CollectionService extends Service {
             session.gapOver500msCount = recorder.totalGaps();
             session.maxGapMs = (long) recorder.maxGapMs();
         }
+        // 필수 파일(events.csv, session.json)을 모두 성공적으로 쓴 경우에만 completed 를 확정한다.
+        boolean eventsOk = true;
         try {
             SessionFiles.writeEvents(files.dir, dao.events(session.sessionId));
-        } catch (IOException ignored) { }
-        writeSessionJson(status);
+        } catch (IOException e) {
+            eventsOk = false;
+            if (writeError == null) writeError = "events.csv: " + e.getMessage();
+        }
+        boolean jsonOk = writeSessionJson(status);
+        if (!jsonOk && writeError == null) writeError = "session.json write failed";
+        if ((!eventsOk || !jsonOk) && "completed".equals(status)) {
+            status = "aborted";
+            session.status = status;
+            postWriteAlert();
+            writeSessionJson(status); // 최선 시도(원자적 교체라 실패해도 이전 복구용 사본은 유지됨)
+        }
         dao.updateSession(session);
     }
 
@@ -311,7 +336,7 @@ public class CollectionService extends Service {
 
     @Override public void onDestroy() {
         if (session != null && !stopping) {
-            try { stopping = false; finishSession("aborted"); } catch (Throwable ignored) { }
+            try { stopping = false; finishSession("aborted", true); } catch (Throwable ignored) { }
         }
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         worker.shutdown();
@@ -358,7 +383,18 @@ public class CollectionService extends Service {
     }
 
     // ---- session.json ----
-    private void writeSessionJson(String status) {
+    private final Object jsonLock = new Object();
+
+    /** 비콘 시각 갱신용: 마무리가 시작된 뒤에는 쓰지 않는다(최종 JSON 을 덮어쓰지 않도록 잠금 안에서 확인). */
+    private void refreshRecordingJson() {
+        synchronized (jsonLock) {
+            if (!stopping && session != null) writeSessionJson("recording");
+        }
+    }
+
+    /** session.json 을 임시 파일로 쓴 뒤 원자적으로 교체. 성공 여부를 반환한다. */
+    private boolean writeSessionJson(String status) {
+        synchronized (jsonLock) {
         try {
             Context c = getApplicationContext();
             JSONObject o = new JSONObject();
@@ -406,10 +442,17 @@ public class CollectionService extends Service {
             o.put("max_gap_ms", session.endElapsedNs != 0 ? session.maxGapMs : (recorder == null ? 0 : recorder.maxGapMs()));
             if (writeError != null) o.put("write_error", writeError);
             File f = new File(files.dir, "session.json");
-            try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), java.nio.charset.StandardCharsets.UTF_8)) {
+            File tmp = new File(files.dir, "session.json.tmp");
+            try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(tmp), java.nio.charset.StandardCharsets.UTF_8)) {
                 w.write(o.toString(2));
             }
-        } catch (JSONException | IOException ignored) { }
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            return true;
+        } catch (JSONException | IOException e) {
+            return false;
+        }
+        }
     }
 
     private long[] sessionRows() {
@@ -421,6 +464,8 @@ public class CollectionService extends Service {
         if (AppState.collecting) return;
         AppDao dao = AppDatabase.get(c).dao();
         for (SessionEntity s : dao.recordingSessions()) {
+            // 백그라운드 복구 중 새 세션이 시작됐을 수 있으므로 살아 있는 세션은 건드리지 않는다
+            if (AppState.collecting || s.sessionId.equals(AppState.sessionId)) continue;
             s.status = "aborted";
             // 남아 있는 데이터에서 종료 시각 복구: 하트비트(≈10 s 주기)·센서 마지막 행·이벤트 시각 중 가장 늦은 값
             long maxSensor = countRows(s);
@@ -448,6 +493,10 @@ public class CollectionService extends Service {
                     o.put("end_status", "aborted");
                     o.put("end_elapsed_ns", s.endElapsedNs);
                     o.put("recovered_from_abort", true);
+                    JSONArray beeps = new JSONArray(); // Room 에 남은 동기음 시각으로 복원(포켓 녹음 정렬 기준점)
+                    if (s.syncStartNs != 0) beeps.put(new JSONObject().put("kind", "start").put("t_elapsed_ns", s.syncStartNs));
+                    if (s.syncEndNs != 0) beeps.put(new JSONObject().put("kind", "end").put("t_elapsed_ns", s.syncEndNs));
+                    o.put("sync_beeps", beeps);
                     long[] rr = {s.accRows, s.gyrRows, s.magRows, s.grvRows, s.prsRows};
                     o.put("rows", new JSONObject().put("sensors", rr[0] + rr[1] + rr[2] + rr[3] + rr[4])
                             .put("wifi", s.wifiRows).put("scans", s.scanRows));
@@ -497,17 +546,12 @@ public class CollectionService extends Service {
         s.accRows = r[0]; s.gyrRows = r[1]; s.magRows = r[2]; s.grvRows = r[3]; s.prsRows = r[4];
         s.gapOver500msCount = gaps;
         s.maxGapMs = maxGapNs / 1_000_000L;
-        s.wifiRows = Math.max(0, lines(new File(s.folderPath, "wifi.csv")) - 1);
-        s.scanRows = Math.max(0, lines(new File(s.folderPath, "scans.csv")) - 1);
-        return maxEventNs;
-    }
-
-    private static long lines(File f) {
-        long n = 0;
-        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
-            while (br.readLine() != null) n++;
-        } catch (IOException ignored) { }
-        return n;
+        // wifi/scans 는 행마다 즉시 flush 되므로, 센서 flush(1.5 s)나 하트비트보다 늦은 시각이 남아 있을 수 있다
+        long[] w = com.gilteuim.logger.core.CsvStats.scan(new File(s.folderPath, "wifi.csv"), 1);
+        long[] sc = com.gilteuim.logger.core.CsvStats.scan(new File(s.folderPath, "scans.csv"), 1, 2);
+        s.wifiRows = w[0];
+        s.scanRows = sc[0];
+        return Math.max(maxEventNs, Math.max(w[1], sc[1]));
     }
 
     public static List<EventEntity> latestEvents(AppDao dao, String sessionId) {

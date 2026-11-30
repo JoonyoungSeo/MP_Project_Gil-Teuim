@@ -54,9 +54,9 @@ public final class SessionFiles {
                         e.fromLobby, e.toLobby, e.carry, e.direction, e.source, e.uncertaintyMs, e.revision));
             }
         }
-        File dst = new File(dir, "events.csv");
-        if (dst.exists() && !dst.delete()) throw new IOException("cannot replace events.csv");
-        if (!tmp.renameTo(dst)) throw new IOException("rename failed");
+        // 원자적 교체: 실패하면 이전 events.csv 가 그대로 남는다
+        java.nio.file.Files.move(tmp.toPath(), new File(dir, "events.csv").toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 
     public static List<EventEntity> latest(List<EventEntity> all) { return EventRevisions.latest(all); }

@@ -9,7 +9,7 @@ public final class StreamStats {
     private int nInt = 0, nLat = 0;
     private long n = 0;
     private long firstEvent = Long.MIN_VALUE, lastEvent = Long.MIN_VALUE;
-    private long gapOverThresholdCount = 0, maxGapNs = 0;
+    private long gapOverThresholdCount = 0, maxGapNs = 0, coveredNs = 0;
     private final long gapThresholdNs;
     private final boolean keepSamples;
 
@@ -31,7 +31,7 @@ public final class StreamStats {
                 intervalsNs[nInt++] = d;
             }
             if (d > maxGapNs) maxGapNs = d;
-            if (d > gapThresholdNs) gapOverThresholdCount++;
+            if (d > gapThresholdNs) gapOverThresholdCount++; else coveredNs += d;
         }
         lastEvent = tEventNs;
         if (!keepSamples) return;
@@ -40,6 +40,8 @@ public final class StreamStats {
     }
 
     public synchronized long count() { return n; }
+    /** 임계(0.5 s) 이하 간격만 '관측된 시간'으로 합산한 값. 중간에 센서가 잠든 구간은 포함되지 않는다. */
+    public synchronized long coveredNs() { return coveredNs; }
     /** 첫/마지막 t_event (샘플이 없으면 Long.MIN_VALUE). */
     public synchronized long firstEventNs() { return firstEvent; }
     public synchronized long lastEventNs() { return lastEvent; }

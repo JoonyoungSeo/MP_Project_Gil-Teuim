@@ -51,7 +51,9 @@ public class HomeActivity extends BaseActivity {
         setContentView(R.layout.activity_home);
         setSupportActionBar(findViewById(R.id.toolbar));
         dao = AppDatabase.get(this).dao();
-        CollectionService.recoverAborted(this);
+        // 비정상 종료 세션 복구(전체 CSV 를 읽을 수 있음)는 UI 스레드 밖에서; 끝나기 전엔 목록에서 recording 으로 보이며 보호된다
+        final android.content.Context appCtx = getApplicationContext();
+        new Thread(() -> CollectionService.recoverAborted(appCtx), "recover-aborted").start();
         com.gilteuim.logger.data.Presets.seed(dao);
 
         buildingView = findViewById(R.id.building);
