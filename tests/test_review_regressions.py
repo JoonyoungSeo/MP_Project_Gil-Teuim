@@ -375,3 +375,69 @@ def test_round4_gap_aware_diffs_integrals_and_pooled_fp_preserved() -> None:
     assert boot["fp_hr_diff"]["point"] is not None and boot["fp_hr_diff"]["point"] < 0.0
 
 
+def test_round7_zip_zlib_error_reid_session_ref_arrival_floor_spelling_and_true_ride_count(tmp_path: Path) -> None:
+    """Verify all 4 round-7 fixes: zlib decompression isolation, arrival floor via session ref, floor spelling canonicalization, true ride count preserved."""
+    import zipfile
+    from analysis.loader import discover_sessions_with_diagnostics
+    from analysis.reid import canonical_floor_key, evaluate_lobby_reid, fit_lobby_reid_model
+    from analysis.schema import PredictedEvent
+
+    # 1. ZIP with readable central directory but corrupted compressed bytes of one session.json -> zlib.error isolated!
+    zpath = tmp_path / "corrupt_member.zip"
+    good_meta = json.dumps({"session_id": "good_s", "building_id": "inha_60th", "split_role": "train", "start_kst": "2026-12-01T10:00:00+09:00"}).encode("utf-8")
+    bad_meta = (json.dumps({"session_id": "bad_s", "building_id": "inha_60th", "pad": "x" * 200})).encode("utf-8")
+    with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a_bad/session.json", bad_meta)
+        zf.writestr("b_good/session.json", good_meta)
+    # Corrupt compressed payload bytes of a_bad/session.json (immediately after its local file header)
+    raw_bytes = bytearray(zpath.read_bytes())
+    with zipfile.ZipFile(zpath, "r") as zf:
+        info = zf.getinfo("a_bad/session.json")
+        # Local header = 30 bytes + filename length + extra length
+        payload_off = info.header_offset + 30 + len(info.filename.encode("utf-8"))
+        for k in range(min(12, info.compress_size)):
+            raw_bytes[payload_off + k] ^= 0xFF
+    zpath.write_bytes(bytes(raw_bytes))
+
+    refs, derrs, _ = discover_sessions_with_diagnostics(zpath)
+    assert [r.session_id for r in refs] == ["good_s"]
+    assert len(derrs) == 1 and "a_bad/session.json" in derrs[0]["source_path"]
+
+    # 2 & 3. Canonical floor spelling ('3F' vs '3층') + arrival floor predicted from session ref even when pre-boarding p_start has a gap!
+    assert canonical_floor_key("3") == canonical_floor_key("3F") == canonical_floor_key("3층")
+    tr_dir = generate_synthetic_session(
+        tmp_path, "a1_tr_fl", "inha_60th", "2026-12-05T10:00:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2,
+          "from_floor": "1F", "to_floor": "3F", "from_lobby": "east_lobby"}],
+        seed=701,
+    )
+    te_dir = generate_synthetic_session(
+        tmp_path, "a1_te_fl", "inha_60th", "2026-12-08T10:00:00+09:00", "test_internal", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2,
+          "from_floor": "1층", "to_floor": "3층", "from_lobby": "east_lobby"}],
+        seed=702,
+    )
+    s_tr = load_sessions(tr_dir)[0]
+    s_te = load_sessions(te_dir)[0]
+    s_te.start_floor = "1층"
+    p_tr = preprocess_session(s_tr)
+    p_te = preprocess_session(s_te)
+    # Wipe out pressure strictly during the 3 s BEFORE boarding in test session -> p_start is None, but p_session_ref & p_end are valid!
+    ev_te = s_te.events[0]
+    pre_mask = (p_te.t_grid_ns >= ev_te.t_start_ns - 3_500_000_000) & (p_te.t_grid_ns <= ev_te.t_start_ns)
+    p_te.prs[pre_mask] = np.nan
+
+    reid_m = fit_lobby_reid_model([s_tr], {s_tr.session_id: p_tr}, target_building="inha_60th")
+    assert reid_m is not None
+    pred_te = [PredictedEvent(s_te.session_id, "elevator", ev_te.t_start_ns, ev_te.t_end_ns, 0.9, 6, ev_te.t_end_ns)]
+    res_te = evaluate_lobby_reid(reid_m, [s_te], {s_te.session_id: p_te}, {s_te.session_id: pred_te}, target_building="inha_60th")
+    assert res_te["arrival_floor_accuracy"] == 1.0  # Predicted '3F' matched GT '3층' despite missing p_start!
+
+    # 4. When training yields no lobby templates (model is None), n_true_rides in test_internal is still preserved!
+    res_none = evaluate_lobby_reid(None, [s_te], {s_te.session_id: p_te}, {s_te.session_id: pred_te}, target_building="inha_60th")
+    assert res_none["available"] is False
+    assert res_none["n_true_rides"] == 1
+    assert res_none["unavailable_reason"] is not None
+
+
+

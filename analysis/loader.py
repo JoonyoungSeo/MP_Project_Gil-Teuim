@@ -9,6 +9,7 @@ import math
 import re
 import statistics
 import zipfile
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -457,7 +458,19 @@ def discover_sessions_with_diagnostics(
                     try:
                         meta = json.loads(zf.read(name).decode("utf-8"))
                         ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
-                    except (UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
+                    except (
+                        UnicodeDecodeError,
+                        json.JSONDecodeError,
+                        zipfile.BadZipFile,
+                        zlib.error,
+                        EOFError,
+                        NotImplementedError,
+                        OSError,
+                        RuntimeError,
+                        ValueError,
+                        TypeError,
+                        AttributeError,
+                    ) as exc:
                         discovery_errors.append({
                             "source_path": f"{zpath}:{name}",
                             "error": f"{type(exc).__name__}: {exc}",

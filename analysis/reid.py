@@ -56,6 +56,16 @@ def parse_floor_number(floor_str: str) -> Optional[int]:
     return None
 
 
+def canonical_floor_key(floor_str: Optional[str]) -> Optional[str]:
+    """Canonical floor identity so equivalent spellings ('3', '3F', '3층') match cleanly."""
+    if not floor_str or not str(floor_str).strip():
+        return None
+    idx = parse_floor_number(str(floor_str))
+    if idx is not None:
+        return f"idx:{idx}"
+    return str(floor_str).strip().upper()
+
+
 def _slice_prs_median(prep: PreprocessedSession, t_start_ns: int, t_end_ns: int, t_dec_ns: int) -> Optional[float]:
     t = prep.t_grid_ns
     if len(t) == 0:
@@ -188,21 +198,23 @@ def fit_lobby_reid_model(
                 if p_before is not None and p_after is not None:
                     slopes.append((p_after - p_before) / float(f_to - f_from))
 
-            # Departure lobby fingerprint
+            # Departure lobby fingerprint (keyed by canonical parsed floor key!)
             if ev.from_floor and ev.from_lobby:
-                key = (ev.from_floor, ev.from_lobby)
-                tmpl = templates.setdefault(
-                    key, LobbyTemplate(s.building_key, ev.from_floor, ev.from_lobby)
-                )
-                aps = extract_fresh_wifi_top_aps(s.wifi, ev.t_start_ns, max_age_s=wifi_max_age_s)
-                if aps:
-                    tmpl.ap_sets.append(set(aps.keys()))
-                mag_feat = _extract_pre_ride_mag(prep, ev.t_start_ns)
-                if mag_feat is not None:
-                    tmpl.mag_meds.append(mag_feat[0])
-                    tmpl.mag_iqrs.append(mag_feat[1])
-                    all_meds.append(mag_feat[0])
-                    all_iqrs.append(mag_feat[1])
+                fkey = canonical_floor_key(ev.from_floor)
+                if fkey is not None:
+                    key = (fkey, ev.from_lobby)
+                    tmpl = templates.setdefault(
+                        key, LobbyTemplate(s.building_key, ev.from_floor, ev.from_lobby)
+                    )
+                    aps = extract_fresh_wifi_top_aps(s.wifi, ev.t_start_ns, max_age_s=wifi_max_age_s)
+                    if aps:
+                        tmpl.ap_sets.append(set(aps.keys()))
+                    mag_feat = _extract_pre_ride_mag(prep, ev.t_start_ns)
+                    if mag_feat is not None:
+                        tmpl.mag_meds.append(mag_feat[0])
+                        tmpl.mag_iqrs.append(mag_feat[1])
+                        all_meds.append(mag_feat[0])
+                        all_iqrs.append(mag_feat[1])
 
     if not templates:
         return None
@@ -259,9 +271,13 @@ def _score_lobby_candidates(
 ) -> Tuple[Optional[str], float, float]:
     """Return (best_lobby, best_score, margin_vs_second) strictly among registered lobbies on `floor_label`.
 
+    Matches floors via `canonical_floor_key` so '3', '3F', '3층' share templates.
     If `floor_label` has no registered departure lobby template, returns `(None, 0.0, 0.0)` to abstain.
     """
-    cands = [t for (fl, _), t in model.templates.items() if fl == floor_label]
+    target_fkey = canonical_floor_key(floor_label)
+    if target_fkey is None:
+        return None, 0.0, 0.0
+    cands = [t for (fkey, _), t in model.templates.items() if fkey == target_fkey]
     if not cands:
         return None, 0.0, 0.0
 
@@ -315,6 +331,20 @@ def evaluate_lobby_reid(
         model.wifi_max_age_s if model is not None else DEFAULT_WIFI_MAX_AGE_S
     )
     bldg_sessions = [s for s in test_sessions if s.building_key == target_building]
+
+    # Count true rides & annotation completeness across eligible test sessions independently of model availability
+    n_true_rides_all = 0
+    n_true_with_arrival_all = 0
+    n_true_with_lobby_all = 0
+    for s in bldg_sessions:
+        for e in s.events:
+            if e.target_class in POSITIVE_CLASSES:
+                n_true_rides_all += 1
+                if e.to_floor:
+                    n_true_with_arrival_all += 1
+                if e.from_lobby:
+                    n_true_with_lobby_all += 1
+
     if model is None or not bldg_sessions:
         reason = (
             f"No registered {target_building} templates in training split."
@@ -327,7 +357,12 @@ def evaluate_lobby_reid(
             "use_wifi": use_wifi,
             "wifi_max_age_s": eff_max_age_s,
             "target_building": target_building,
-            "n_true_rides": 0,
+            "n_sessions_evaluated": len(bldg_sessions),
+            "n_true_rides": int(n_true_rides_all),
+            "n_true_with_arrival_gt": int(n_true_with_arrival_all),
+            "n_true_with_lobby_gt": int(n_true_with_lobby_all),
+            "arrival_gt_completeness": float(n_true_with_arrival_all / n_true_rides_all) if n_true_rides_all > 0 else None,
+            "lobby_gt_completeness": float(n_true_with_lobby_all / n_true_rides_all) if n_true_rides_all > 0 else None,
             "arrival_floor_accuracy": None,
             "lobby_auto_precision": None,
             "lobby_auto_rate": None,
@@ -373,17 +408,19 @@ def evaluate_lobby_reid(
             p_end = _slice_prs_median(prep, pe.t_end_ns, pe.t_end_ns + PRS_STABLE_NS, pe.t_end_ns + PRS_STABLE_NS)
 
             if ref_floor is not None:
+                # Estimate departure and arrival floors independently from the session pressure reference
+                # so a pre-boarding pressure gap does not drop an otherwise valid arrival floor prediction.
                 pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start)
-                pred_to_floor = (
-                    _predict_floor_from_delta_p(model, pred_from_floor, p_start, p_end)
-                    if pred_from_floor is not None
-                    else None
-                )
+                pred_to_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_end)
             else:
                 pred_from_floor = None
                 pred_to_floor = None
 
-            if ge.to_floor and pred_to_floor is not None and pred_to_floor == ge.to_floor:
+            if (
+                ge.to_floor
+                and pred_to_floor is not None
+                and canonical_floor_key(pred_to_floor) == canonical_floor_key(ge.to_floor)
+            ):
                 n_arrival_correct += 1
 
             fresh_aps = (
@@ -406,7 +443,11 @@ def evaluate_lobby_reid(
             if auto_ok:
                 n_auto_proposed_total += 1
                 n_auto_proposed_on_true += 1
-                if ge.from_lobby and pred_lobby == ge.from_lobby and pred_from_floor == ge.from_floor:
+                if (
+                    ge.from_lobby
+                    and pred_lobby == ge.from_lobby
+                    and canonical_floor_key(pred_from_floor) == canonical_floor_key(ge.from_floor)
+                ):
                     n_auto_correct += 1
             else:
                 n_abstained += 1

@@ -501,12 +501,16 @@ def generate_report(
             if not r:
                 continue
             lines.append(
-                f"| {label} | {r.get('n_true_rides', 0)} | {r.get('n_missed_rides', 0)} | "
-                f"{r.get('n_abstained', 0)} | {r.get('n_fresh_wifi_hits', 0)} | "
+                f"| {label} | {r.get('n_true_rides', 0)} | {r.get('n_missed_rides', 'N/A')} | "
+                f"{r.get('n_abstained', 'N/A')} | {r.get('n_fresh_wifi_hits', 'N/A')} | "
                 f"{_fmt_pct(r.get('arrival_floor_accuracy'))} | {_fmt_pct(r.get('lobby_auto_precision'))} | "
                 f"{_fmt_pct(r.get('lobby_auto_rate'))} | {_fmt_pct(r.get('lobby_correct_coverage'))} |"
             )
         lines.append("")
+        unavail_reason = (reid.get("with_wifi") or {}).get("unavailable_reason")
+        if unavail_reason:
+            lines.append(f"- 참고: 로비 재식별 미평가 사유 — `{unavail_reason}`")
+            lines.append("")
 
         sens = reid.get("sensitivity_by_window_s", {})
         if sens:
