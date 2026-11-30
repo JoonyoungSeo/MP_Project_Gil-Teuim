@@ -241,14 +241,14 @@ public class DetectionService extends Service {
         for (FloorEntity fe : dao.floors(building.id)) floorLabels.add(fe.label);
         List<LobbyReIdEngine.LobbyTemplate> templates = FacilityManager.loadTemplates(dao, building.id);
 
-        synchronized (detectorLock) {
-            detector = new RealTimeDetector(model);
-            detector.setBuildingContext(building.hpaPerFloor, startFloor, floorLabels, templates);
-        }
-
         saveRaw = Prefs.detectSaveRaw(c);
         latencyUs = Prefs.latencyUs(c);
         startElapsedNs = SystemClock.elapsedRealtimeNanos();
+        synchronized (detectorLock) {
+            detector = new RealTimeDetector(model);
+            detector.setBuildingContext(building.hpaPerFloor, startFloor, floorLabels, templates);
+            detector.markSessionStart(startElapsedNs);
+        }
         long startWallMs = System.currentTimeMillis();
         candidateCount = 0;
 

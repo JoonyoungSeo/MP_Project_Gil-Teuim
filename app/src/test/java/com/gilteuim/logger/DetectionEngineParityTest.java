@@ -510,6 +510,14 @@ public class DetectionEngineParityTest {
         assertEquals("1", rc.fromFloor);
         assertEquals("Destination floor must stay empty when barometer delta is unavailable", "", rc.toFloor);
         assertTrue("deltaPressureHpa must be NaN when barometer is absent", Double.isNaN(rc.deltaPressureHpa));
+
+        // 센서 샘플이 하나도 없어도 세션 시작 시각 기준으로 15분 무이동 자동 종료가 동작해야 함
+        RealTimeDetector noSensorDet = new RealTimeDetector(baseModel);
+        noSensorDet.markSessionStart(t0);
+        assertFalse(noSensorDet.isIdleTimedOut(t0 + RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS - 1_000_000_000L,
+                RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS));
+        assertTrue(noSensorDet.isIdleTimedOut(t0 + RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS,
+                RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS));
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {

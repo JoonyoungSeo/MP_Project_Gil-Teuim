@@ -48,6 +48,13 @@ public class BuildingDetailActivity extends BaseActivity {
     private TextView countsView, geofenceView, pendingLabel, emptyView;
     private MaterialButton detectBtn;
     private LinearLayout pendingContainer, facilitiesContainer;
+    private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable statusTicker = new Runnable() {
+        @Override public void run() {
+            updateDetectButton();
+            uiHandler.postDelayed(this, 1000);
+        }
+    };
 
     private final ActivityResultLauncher<String[]> permLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> launchDetection());
@@ -77,6 +84,13 @@ public class BuildingDetailActivity extends BaseActivity {
     @Override protected void onResume() {
         super.onResume();
         reload();
+        uiHandler.removeCallbacks(statusTicker);
+        uiHandler.postDelayed(statusTicker, 1000);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        uiHandler.removeCallbacks(statusTicker);
     }
 
     private void reload() {
@@ -103,11 +117,25 @@ public class BuildingDetailActivity extends BaseActivity {
                     "지오펜스 꺼짐 · 기압보정 %.2f hPa/층", building.hpaPerFloor));
         }
 
-        boolean runningHere = AppState.detecting && AppState.detectBuildingId == buildingId;
-        detectBtn.setText(runningHere ? R.string.detect_stop : R.string.detect_start_now);
+        updateDetectButton();
 
         renderPending();
         renderFacilities();
+    }
+
+    private void updateDetectButton() {
+        if (AppState.detecting && AppState.detectBuildingId == buildingId) {
+            detectBtn.setEnabled(true);
+            detectBtn.setText(R.string.detect_stop);
+        } else if (AppState.detecting || AppState.detectStopping) {
+            detectBtn.setEnabled(false);
+            String activeName = AppState.detectBuildingName == null || AppState.detectBuildingName.isEmpty()
+                    ? "다른 건물" : AppState.detectBuildingName;
+            detectBtn.setText("감지 중: " + activeName);
+        } else {
+            detectBtn.setEnabled(true);
+            detectBtn.setText(R.string.detect_start_now);
+        }
     }
 
     private void renderPending() {
@@ -262,6 +290,13 @@ public class BuildingDetailActivity extends BaseActivity {
                     .setAction(DetectionService.ACTION_STOP)
                     .putExtra(DetectionService.EXTRA_STOP_REASON, "user_stop"));
             detectBtn.postDelayed(this::reload, 400);
+            return;
+        }
+        if (AppState.detecting && AppState.detectBuildingId != buildingId) {
+            String activeName = AppState.detectBuildingName == null || AppState.detectBuildingName.isEmpty()
+                    ? "다른 건물" : AppState.detectBuildingName;
+            Toast.makeText(this, activeName + "에서 이미 감지가 실행 중입니다. 먼저 중지하세요.", Toast.LENGTH_LONG).show();
+            updateDetectButton();
             return;
         }
         if (AppState.collecting || com.gilteuim.logger.diag.DiagState.running) {

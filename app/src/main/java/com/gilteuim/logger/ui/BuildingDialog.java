@@ -120,8 +120,9 @@ public final class BuildingDialog {
             for (String s : split(String.valueOf(lobbies.getText()))) {
                 LobbyEntity l = new LobbyEntity(); l.buildingId = id; l.floorLabel = ""; l.name = s; dao.insertLobby(l);
             }
-            GeofenceManager.syncAll(a, (ok, msg) -> a.runOnUiThread(() -> {
-                if (gfOn) Toast.makeText(a, msg, Toast.LENGTH_SHORT).show();
+            // 이름·층·로비만 바꾼 경우 기존 지오펜스 등록을 유지해 불필요한 INITIAL_TRIGGER_ENTER 재발화를 막는다.
+            GeofenceManager.syncIfChanged(a, (ok, msg) -> a.runOnUiThread(() -> {
+                if (gfOn && !"지오펜스 변경 없음".equals(msg)) Toast.makeText(a, msg, Toast.LENGTH_SHORT).show();
             }));
             dialog.dismiss();
             if (gfOn && !GeofenceManager.hasGeofencePermissions(a)) {

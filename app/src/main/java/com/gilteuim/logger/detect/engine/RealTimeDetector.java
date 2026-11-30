@@ -400,6 +400,13 @@ public final class RealTimeDetector {
         return LobbyReIdEngine.extractMagMedianIqr(exact);
     }
 
+    /** 센서 샘플이 아직 하나도 도착하지 않아도 세션 시작 시각 기준으로 15분 무이동 타이머를 개시한다. */
+    public void markSessionStart(long startElapsedNs) {
+        if (startElapsedNs > 0 && lastMotionNs < 0) {
+            lastMotionNs = startElapsedNs;
+        }
+    }
+
     public boolean isIdleTimedOut(long nowNs, long idleLimitNs) {
         return lastMotionNs > 0 && (nowNs - lastMotionNs) >= idleLimitNs;
     }

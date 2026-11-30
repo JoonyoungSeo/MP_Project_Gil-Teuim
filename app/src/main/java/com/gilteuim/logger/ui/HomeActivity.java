@@ -52,8 +52,9 @@ public class HomeActivity extends BaseActivity {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable detectUiTicker = new Runnable() {
         @Override public void run() {
+            banner.setVisibility(AppState.collecting ? View.VISIBLE : View.GONE);
             updateDetectCard();
-            if (AppState.detecting) uiHandler.postDelayed(this, 1000);
+            uiHandler.postDelayed(this, 1000);
         }
     };
 
@@ -119,7 +120,8 @@ public class HomeActivity extends BaseActivity {
         reload();
         updateDetectCard();
         uiHandler.removeCallbacks(detectUiTicker);
-        if (AppState.detecting) uiHandler.postDelayed(detectUiTicker, 1000);
+        // 화면이 보이는 동안 외부 지오펜스/타일 진입 전환도 즉시 반영되도록 1초 주기로 상태 동기화
+        uiHandler.postDelayed(detectUiTicker, 1000);
         // 건물·권한 구성이 바뀐 경우에만 지오펜스 동기화(일반 onResume 에서는 기존 등록을 유지)
         GeofenceManager.syncIfChanged(this, null);
     }
@@ -204,10 +206,7 @@ public class HomeActivity extends BaseActivity {
                 .putExtra(DetectionService.EXTRA_START_FLOOR, floorView.getText().toString().trim())
                 .putExtra(DetectionService.EXTRA_TRIGGER, "manual");
         if (DeviceInfo.hasLocationPermission(this)) startForegroundService(i); else startService(i);
-        uiHandler.postDelayed(() -> {
-            updateDetectCard();
-            if (AppState.detecting) uiHandler.postDelayed(detectUiTicker, 1000);
-        }, 400);
+        uiHandler.postDelayed(this::updateDetectCard, 400);
     }
 
     private void updateDetectCard() {
