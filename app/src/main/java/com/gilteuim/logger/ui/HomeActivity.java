@@ -42,7 +42,7 @@ public class HomeActivity extends BaseActivity {
     private final ActivityResultLauncher<String[]> permLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> afterPermissions());
 
-    private static final int[] SPLIT_IDS = {R.id.split_train, R.id.split_val, R.id.split_test_internal, R.id.split_test_external};
+    private static final int[] SPLIT_IDS = {R.id.split_train, R.id.split_val, R.id.split_test_internal, R.id.split_test_external, R.id.split_dev};
     private static final int[] CARRY_IDS = {R.id.carry_hand_view, R.id.carry_hand_swing, R.id.carry_pocket, R.id.carry_bag};
     private static final String[] CARRY_VALUES = {"hand_view", "hand_swing", "pocket", "bag"};
 

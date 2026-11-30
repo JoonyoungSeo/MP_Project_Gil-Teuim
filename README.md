@@ -42,6 +42,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 | `inha_60th` | 인하대학교 60주년기념관 | A1: 엘리베이터·계단·대기/통과·입구 재식별 | train |
 | `inha_univ_stn` | 인하대역 | A2: 에스컬레이터(+역 엘리베이터) | train |
 | `ganseok_stn` | 간석역 | B: 미학습 외부 시험 전용 | test_external |
+| `dev_home` | 개발 테스트(집) | 개발자 동작 검증용, **연구 데이터 아님** | dev |
 - 최초 실행 시 위 3개가 건물 사전에 자동 등록된다(층·로비는 비어 있음 → 홈의 '건물 등록/수정'에서 현장 입력). 홈플러스·CGV 등은 같은 버튼으로 추가(building_id = `custom_<id>`, 기본 split_role = train).
 - `session.json` 에 `building_id`(문자열), `building_row_id`, `split_role` 이 기록된다. split_role 은 세션 시작 전 홈에서 칩으로 바꿀 수 있다.
 - 라벨 kind: `elevator / escalator / moving_walk(경사형 무빙워크) / stairs / wait / pass / ordinary` (+ 삭제 표식 `deleted`).
@@ -76,6 +77,11 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 **4. ZIP 내보내기와 PC 검증**
 1. 세션 화면에서 세션 체크 → 'ZIP 만들기' → 다이얼로그의 `adb pull` 명령을 PC 에서 실행(또는 '저장…').
 2. `python3 tools/validate_session.py <받은 zip>` → 센서별 Hz·공백, 이벤트 범위, Wi-Fi 관측 나이 출력과 `결과: PASS` 확인. `WARN`/`ERROR` 가 있으면 줄을 그대로 보고.
+
+### 개발자 테스트 데이터 (삭제 필요)
+- 세션 `64f2d5e0-2f6b-4d20-8537-286053ad2b95` (2026-12-01 02:51 KST, 건물 'TestA', 집에서 약 1분 수집 후 강제 종료 → aborted) 와
+  진단 `diag_20261201_024925_info.json`, `diag_20261201_025028_rate.json`(충전 중 측정)은 **개발자 동작 검증용이며 연구 데이터가 아니다.**
+  실제 수집 전에 세션 화면에서 해당 세션을 길게 눌러 삭제하고, 건물 'TestA' 는 사전에서 쓰지 말 것. 이후 개발 세션은 `dev_home`/`dev` 로 표시한다.
 
 ## 세션 폴더 (ZIP 안: `<session_id>/…`)
 `session.json`, `sensors.csv`, `wifi.csv`, `scans.csv`, `events.csv` — 형식은 명세 2장 그대로.

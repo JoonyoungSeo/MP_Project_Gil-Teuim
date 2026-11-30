@@ -31,7 +31,7 @@ SOURCES = {"button", "sync_audio_edit", "edit"}
 SESSION_KEYS = ["schema_version", "session_id", "building_id", "start_floor", "start_lobby", "carry",
                 "start_kst", "start_wall_ms", "start_elapsed_ns", "end_elapsed_ns", "device",
                 "sensors", "wake_lock_used", "permissions", "end_status", "split_role"]
-SPLIT_ROLES = {"train", "val", "test_internal", "test_external"}
+SPLIT_ROLES = {"train", "val", "test_internal", "test_external", "dev"}
 MAC_RE = re.compile(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}")
 
 
@@ -245,6 +245,8 @@ def validate_session(files, name):
         rep.err("session.json: building_id 는 문자열(예: inha_60th)이어야 함")
     rep.info["building_id"] = meta.get("building_id")
     rep.info["split_role"] = meta.get("split_role")
+    if meta.get("split_role") == "dev":
+        rep.warn("split_role=dev: 개발자 테스트 세션(연구 데이터 아님) — 분석에서 제외할 것")
     rep.info["end_status"] = meta.get("end_status")
     rep.info["device"] = (meta.get("device") or {}).get("model")
     rep.info["one_ui"] = (meta.get("device") or {}).get("one_ui")

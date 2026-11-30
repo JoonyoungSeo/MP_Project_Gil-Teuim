@@ -80,6 +80,8 @@
                     android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="test_internal" />
                 <com.google.android.material.chip.Chip android:id="@+id/split_test_external" style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="test_external" />
+                <com.google.android.material.chip.Chip android:id="@+id/split_dev" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="dev" />
             </com.google.android.material.chip.ChipGroup>
 
             <com.google.android.material.button.MaterialButton

@@ -96,6 +96,7 @@ public class CoreTest {
         assertEquals("train", com.gilteuim.logger.core.SplitRole.defaultFor("inha_univ_stn"));
         assertEquals("test_external", com.gilteuim.logger.core.SplitRole.defaultFor("ganseok_stn"));
         assertEquals("train", com.gilteuim.logger.core.SplitRole.defaultFor("custom_7"));
+        assertEquals("dev", com.gilteuim.logger.core.SplitRole.defaultFor("dev_home"));
         assertTrue(com.gilteuim.logger.core.SplitRole.isValid("val"));
         assertFalse(com.gilteuim.logger.core.SplitRole.isValid("x"));
         assertEquals("custom_7", com.gilteuim.logger.core.SplitRole.customCode(7));
