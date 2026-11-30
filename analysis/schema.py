@@ -59,6 +59,7 @@ BUILDING_ALIASES: Dict[str, str] = {
 }
 
 PREREG_BOOTSTRAP_REPLICATES = 2000
+PREREG_BOOTSTRAP_SEED = 42
 
 PREREG_CRITERIA: Dict[str, float] = {
     "min_delta_pos_f1": 0.03,
@@ -66,7 +67,8 @@ PREREG_CRITERIA: Dict[str, float] = {
     "max_stairs_door_fp_hr_increase": 0.0,
     "min_external_sessions": 2,
     "min_external_events_per_class": 5,
-    "min_bootstrap_replicates": PREREG_BOOTSTRAP_REPLICATES,
+    "prereg_bootstrap_replicates": PREREG_BOOTSTRAP_REPLICATES,
+    "prereg_bootstrap_seed": PREREG_BOOTSTRAP_SEED,
 }
 
 

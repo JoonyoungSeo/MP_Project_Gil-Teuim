@@ -255,7 +255,7 @@ def generate_report(
     results: Dict[str, Any],
     sessions_by_id: Dict[str, SessionData],
     prep_by_id: Dict[str, PreprocessedSession],
-    full_preds_by_split: Dict[str, Dict[str, List[PredictedEvent]]],
+    preds_by_split_model: Dict[str, Dict[str, Dict[str, List[PredictedEvent]]]],
     out_dir: Path,
 ) -> Path:
     """Write figures/*.png and report.md into `out_dir`."""
@@ -276,7 +276,7 @@ def generate_report(
     fig_boot = _plot_bootstrap_ci(results, primary_split, fig_dir / "bootstrap_ci.png")
     fig_reid = _plot_lobby_reid(results.get("lobby_reid", {}), fig_dir / "lobby_reid_comparison.png")
 
-    # Collect failure cases from primary split for the full model (or baseline if full has 0 failures)
+    # Collect failure cases from primary split and plot predictions from the EXACT model named
     primary_full_ev = results["ablation_splits"].get(primary_split, {}).get("full", {}).get("event", {})
     primary_base_ev = results["ablation_splits"].get(primary_split, {}).get("baseline", {}).get("event", {})
     failures = list(primary_full_ev.get("missed_cases", [])) + list(primary_full_ev.get("fp_cases", []))
@@ -287,7 +287,7 @@ def generate_report(
     fig_fail = _plot_failure_cases(
         sessions_by_id,
         prep_by_id,
-        full_preds_by_split.get(primary_split, {}),
+        preds_by_split_model.get(primary_split, {}).get(failure_model_label, {}),
         failures,
         fig_dir / "failure_cases_timeline.png",
     )
@@ -327,17 +327,27 @@ def generate_report(
     lines.append("")
 
     # Sensor quality table
-    lines.append("### 2.1 센서 수집 품질 요약 (실효 Hz / 최대 공백 / 0.5 s 초과 공백)")
-    lines.append("| Session | Building | Split | ACC Hz | GRV Hz | PRS Hz | Max Gap (ms) | Gaps > 0.5 s |")
-    lines.append("|---|---|---|---:|---:|---:|---:|---:|")
+    lines.append("### 2.1 센서 수집 품질 요약 (실효 Hz / 최대 공백 / 0.5 s 초과 공백 / 품질 경고)")
+    lines.append("| Session | Building | Split | ACC Hz | GRV Hz | PRS Hz | Max Gap (ms) | Gaps > 0.5 s | Warnings |")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|")
+    warn_sessions: List[Dict[str, Any]] = []
     for s_info in results["session_quality_rows"]:
+        n_warn = len(s_info.get("unit_warnings", [])) + len(s_info.get("warnings", []))
+        if n_warn > 0:
+            warn_sessions.append(s_info)
         lines.append(
             f"| `{s_info['session_id']}` | `{s_info['building']}` | `{s_info['split_role']}` | "
             f"{_fmt_float(s_info.get('acc_hz'), 1)} | {_fmt_float(s_info.get('grv_hz'), 1)} | "
             f"{_fmt_float(s_info.get('prs_hz'), 1)} | {_fmt_float(s_info.get('max_gap_ms'), 1)} | "
-            f"{s_info.get('gaps_over_500ms', 0)} |"
+            f"{s_info.get('gaps_over_500ms', 0)} | {n_warn} |"
         )
     lines.append("")
+    if warn_sessions:
+        lines.append("#### 품질·단위·파싱 경고 발생 세션")
+        for s_info in warn_sessions:
+            msgs = list(s_info.get("unit_warnings", [])) + list(s_info.get("warnings", []))
+            lines.append(f"- `{s_info['session_id']}` (`{s_info['building']}` / `{s_info['split_role']}`): " + "; ".join(msgs))
+        lines.append("")
 
     # Main Ablation Table per split
     lines.append("## 3. 주 가설(H1) 및 분리 비교(Ablation) 결과")
@@ -427,7 +437,9 @@ def generate_report(
         lines.append(f"- 부트스트랩 95% CI: `[{h1['bootstrap_ci_low']:+.4f}, {h1['bootstrap_ci_high']:+.4f}]` (0 미포함 양수: `{h1['checks']['bootstrap_ci_excludes_zero_positive']}`)")
         lines.append(f"- 엘리베이터 사건 재현율 하락: `{h1['elevator_recall_drop']:+.4f}` (기준 `<= 0.05`: `{h1['checks']['elevator_recall_drop_le_0_05']}`)")
         lines.append(f"- 에스컬레이터 사건 재현율 하락: `{h1['escalator_recall_drop']:+.4f}` (기준 `<= 0.05`: `{h1['checks']['escalator_recall_drop_le_0_05']}`)")
-        lines.append(f"- 계단/출입문 FP/hr 변화: `{h1['stairs_door_fp_hr_delta']:+.2f}` (악화 없음 `<= 0`: `{h1['checks']['stairs_door_fp_hr_no_worse']}`)")
+        sd_delta = h1.get("stairs_door_fp_hr_delta")
+        sd_delta_str = f"{sd_delta:+.2f}" if sd_delta is not None else "N/A (no exposure)"
+        lines.append(f"- 계단/출입문 FP/hr 변화: `{sd_delta_str}` (악화 없음 `<= 0`: `{h1['checks']['stairs_door_fp_hr_no_worse']}`)")
     else:
         lines.append(
             "### 사전 등록 H1 판정 결과: **외부 시험 건물 B 잠금 중 (`LOCKED`)**\n"

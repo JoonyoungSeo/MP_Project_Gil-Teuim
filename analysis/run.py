@@ -12,7 +12,7 @@ import numpy as np
 
 from .decoding import DecodingParams, decode_all_sessions, tune_decoding_params_on_val
 from .export_model import export_model_bundle, verify_model_scalar_inference
-from .features import FeatureConfig, extract_feature_matrix, get_ablation_configs
+from .features import GAIT_FREQS_HZ, FeatureConfig, extract_feature_matrix, get_ablation_configs
 from .loader import discover_sessions, load_session_ref
 from .metrics import (
     evaluate_events,
@@ -21,7 +21,7 @@ from .metrics import (
     paired_session_bootstrap,
 )
 from .models import TrainedClassifier, fit_and_tune_classifier, labels_to_array
-from .preprocess import preprocess_session
+from .preprocess import GRAVITY_STD, GRID_FS_HZ, MAX_GAP_NS, PRS_EMA_ALPHA, preprocess_session
 from .reid import DEFAULT_WIFI_MAX_AGE_S, evaluate_lobby_reid_suite
 from .report import generate_report
 from .schema import (
@@ -41,7 +41,7 @@ from .schema import (
     compute_freeze_hash,
     verify_external_test_unlock,
 )
-from .windowing import build_session_windows
+from .windowing import BOUNDARY_SENSITIVITY_NS, STRIDE_SEC, WINDOW_SEC, build_session_windows
 
 
 def _collect_windows(
@@ -175,10 +175,53 @@ def run_pipeline(
             dec = DecodingParams()
         decoding_by_model[cfg.name] = dec
 
-    # Compute deterministic freeze hash over all frozen models + decoding thresholds
+    # Secondary Analysis (a) model fit BEFORE freezing so the no-hard-negatives detector & decoder are
+    # included in freeze_hash before building B can ever be unlocked!
+    full_cfg = trained_models["full"].config
+    tr_no_hn = [w for w in win_by_role["train"] if w.raw_kind not in HARD_NEGATIVE_KINDS]
+    m_no_hn: Optional[TrainedClassifier] = None
+    dec_no_hn: Optional[DecodingParams] = None
+    no_hn_unavailable_reason: Optional[str] = None
+    if len(tr_no_hn) == 0 or len(tr_no_hn) == len(win_by_role["train"]):
+        no_hn_unavailable_reason = "No wait/pass hard-negative windows to exclude in train split."
+    else:
+        y_tr_no_hn = labels_to_array(tr_no_hn)
+        if len(np.unique(y_tr_no_hn)) < 2:
+            no_hn_unavailable_reason = "Excluding wait/pass leaves fewer than 2 classes in train split."
+        else:
+            X_tr_no_hn, fnames_hn = extract_feature_matrix(prep_by_sid, tr_no_hn, full_cfg)
+            X_va_full, _ = extract_feature_matrix(prep_by_sid, win_by_role["val"], full_cfg)
+            m_no_hn = fit_and_tune_classifier(
+                X_tr_no_hn,
+                y_tr_no_hn,
+                X_va_full,
+                y_val,
+                cfg=full_cfg,
+                feature_names=fnames_hn,
+                classifier_type=classifier_type,
+                random_state=seed,
+                hard_negatives_included=False,
+            )
+            dec_no_hn = (
+                tune_decoding_params_on_val(win_by_role["val"], m_no_hn.predict_proba(X_va_full), val_gt)
+                if len(X_va_full) > 0
+                else DecodingParams()
+            )
+
+    # Compute deterministic freeze hash over preprocessing settings + ALL primary & secondary detectors
     freeze_payload = {
         "classifier_type": classifier_type,
         "full_factorial": full_factorial,
+        "preprocessing": {
+            "grid_fs_hz": GRID_FS_HZ,
+            "max_gap_ns": MAX_GAP_NS,
+            "prs_ema_alpha": PRS_EMA_ALPHA,
+            "gravity_std": GRAVITY_STD,
+            "window_s": WINDOW_SEC,
+            "stride_s": STRIDE_SEC,
+            "boundary_sensitivity_ns": BOUNDARY_SENSITIVITY_NS,
+            "gait_freqs_hz": list(GAIT_FREQS_HZ),
+        },
         "models": {
             name: {
                 "classifier": trained_models[name].freeze_summary(),
@@ -186,6 +229,14 @@ def run_pipeline(
             }
             for name in [c.name for c in configs]
         },
+        "secondary_no_hard_negatives": (
+            {
+                "classifier": m_no_hn.freeze_summary(),
+                "decoding": dec_no_hn.to_dict(),
+            }
+            if m_no_hn is not None and dec_no_hn is not None
+            else None
+        ),
     }
     freeze_hash = compute_freeze_hash(freeze_payload)
 
@@ -233,18 +284,24 @@ def run_pipeline(
     # Evaluate all ablation models on each active evaluation split
     ablation_splits: Dict[str, Dict[str, Any]] = {}
     bootstrap_vs_baseline: Dict[str, Dict[str, Any]] = {}
-    full_preds_by_split: Dict[str, Dict[str, List[PredictedEvent]]] = {}
+    preds_by_split_model: Dict[str, Dict[str, Dict[str, List[PredictedEvent]]]] = {}
+    evaluable_sessions_by_role: Dict[str, List[SessionData]] = {}
 
     for role in eval_roles:
         ablation_splits[role] = {}
         win_preds_map: Dict[str, np.ndarray] = {}
         ev_preds_map: Dict[str, Dict[str, List[PredictedEvent]]] = {}
 
+        # Restrict evaluation & bootstrap strictly to evaluable sessions (those producing >= 1 window)
+        win_sids = {w.session_id for w in win_by_role[role]}
+        eval_sessions = [s for s in by_role[role] if s.session_id in win_sids]
+        evaluable_sessions_by_role[role] = eval_sessions
+
         for cfg in configs:
             res, yp, pe = _evaluate_split_for_model(
                 trained_models[cfg.name],
                 decoding_by_model[cfg.name],
-                by_role[role],
+                eval_sessions,
                 prep_by_sid,
                 win_by_role[role],
             )
@@ -252,16 +309,16 @@ def run_pipeline(
             win_preds_map[cfg.name] = yp
             ev_preds_map[cfg.name] = pe
 
-        full_preds_by_split[role] = ev_preds_map.get("full", {})
+        preds_by_split_model[role] = ev_preds_map
 
-        # Session-level paired bootstrap vs baseline
+        # Session-level paired bootstrap vs baseline on the exact same evaluable sessions
         bootstrap_vs_baseline[role] = {}
         if "baseline" in win_preds_map:
             for cfg in configs:
                 if cfg.name == "baseline":
                     continue
                 bootstrap_vs_baseline[role][cfg.name] = paired_session_bootstrap(
-                    sessions=by_role[role],
+                    sessions=eval_sessions,
                     windows=win_by_role[role],
                     preds_a_win=win_preds_map["baseline"],
                     preds_b_win=win_preds_map[cfg.name],
@@ -271,12 +328,14 @@ def run_pipeline(
                     seed=seed,
                 )
 
-    # Preregistered H1 verdict (strictly restricted to external test building B cohort)
+    # Preregistered H1 verdict (strictly restricted to evaluable external test building B cohort)
     h1_verdict = None
-    ext_b_sessions = [s for s in by_role["test_external"] if s.building_key in EXTERNAL_TEST_BUILDINGS]
-    if "test_external" in ablation_splits and "full" in ablation_splits["test_external"] and ext_b_sessions:
+    ext_b_evaluable = [
+        s for s in evaluable_sessions_by_role.get("test_external", []) if s.building_key in EXTERNAL_TEST_BUILDINGS
+    ]
+    if "test_external" in ablation_splits and "full" in ablation_splits["test_external"] and ext_b_evaluable:
         h1_verdict = evaluate_h1_preregistration(
-            n_sessions=len(ext_b_sessions),
+            n_sessions=len(ext_b_evaluable),
             base_win=ablation_splits["test_external"]["baseline"]["window"],
             full_win=ablation_splits["test_external"]["full"]["window"],
             base_ev=ablation_splits["test_external"]["baseline"]["event"],
@@ -284,47 +343,34 @@ def run_pipeline(
             bootstrap_res=bootstrap_vs_baseline["test_external"]["full"],
         )
 
-    # Secondary Analysis (a): Hard-negative (wait/pass) inclusion vs exclusion in training
+    # Secondary Analysis (a): Hard-negative (wait/pass) inclusion vs exclusion (using pre-frozen m_no_hn)
     primary_eval_role = (
         "test_external"
         if "test_external" in ablation_splits
         else ("test_internal" if "test_internal" in ablation_splits else "val")
     )
-    full_cfg = trained_models["full"].config
-    tr_no_hn = [w for w in win_by_role["train"] if w.raw_kind not in HARD_NEGATIVE_KINDS]
-    hard_negative_analysis: Dict[str, Any] = {"eval_split": primary_eval_role}
+    hard_negative_analysis: Dict[str, Any] = {
+        "eval_split": primary_eval_role,
+        "with_hard_negatives": None,
+        "without_hard_negatives": None,
+        "unavailable_reason": no_hn_unavailable_reason,
+    }
     if primary_eval_role in ablation_splits:
         hard_negative_analysis["with_hard_negatives"] = ablation_splits[primary_eval_role]["full"]
-        if len(tr_no_hn) > 0 and len(tr_no_hn) < len(win_by_role["train"]):
-            X_tr_no_hn, fnames_hn = extract_feature_matrix(prep_by_sid, tr_no_hn, full_cfg)
-            y_tr_no_hn = labels_to_array(tr_no_hn)
-            X_va_full, _ = extract_feature_matrix(prep_by_sid, win_by_role["val"], full_cfg)
-            m_no_hn = fit_and_tune_classifier(
-                X_tr_no_hn,
-                y_tr_no_hn,
-                X_va_full,
-                y_val,
-                cfg=full_cfg,
-                feature_names=fnames_hn,
-                classifier_type=classifier_type,
-                random_state=seed,
-                hard_negatives_included=False,
-            )
-            dec_no_hn = (
-                tune_decoding_params_on_val(win_by_role["val"], m_no_hn.predict_proba(X_va_full), val_gt)
-                if len(X_va_full) > 0
-                else DecodingParams()
-            )
+        if m_no_hn is not None and dec_no_hn is not None:
             res_no_hn, _, _ = _evaluate_split_for_model(
-                m_no_hn, dec_no_hn, by_role[primary_eval_role], prep_by_sid, win_by_role[primary_eval_role]
+                m_no_hn,
+                dec_no_hn,
+                evaluable_sessions_by_role[primary_eval_role],
+                prep_by_sid,
+                win_by_role[primary_eval_role],
             )
             hard_negative_analysis["without_hard_negatives"] = res_no_hn
-        else:
-            hard_negative_analysis["without_hard_negatives"] = None
+            hard_negative_analysis["unavailable_reason"] = None
 
     # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification strictly on A1 (inha_60th) test_internal
     reid_eval_role = "test_internal"
-    reid_preds = full_preds_by_split.get(reid_eval_role, {})
+    reid_preds = preds_by_split_model.get(reid_eval_role, {}).get("full", {})
     lobby_reid = evaluate_lobby_reid_suite(
         train_sessions=by_role["train"],
         test_sessions=by_role["test_internal"],
@@ -401,6 +447,9 @@ def run_pipeline(
                 "prs_hz": st.get("PRS", {}).get("effective_hz"),
                 "max_gap_ms": max(max_gaps) if max_gaps else None,
                 "gaps_over_500ms": gaps_500,
+                "nonmono_total": int(sum(s.quality.nonmono_counts.values())),
+                "unit_warnings": list(s.quality.unit_warnings),
+                "warnings": list(s.quality.warnings),
             })
 
     results: Dict[str, Any] = {
@@ -428,7 +477,7 @@ def run_pipeline(
     (out_path / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
 
     sessions_by_id = {s.session_id: s for s in loaded_sessions}
-    report_path = generate_report(results, sessions_by_id, prep_by_sid, full_preds_by_split, out_path)
+    report_path = generate_report(results, sessions_by_id, prep_by_sid, preds_by_split_model, out_path)
     results["report_path"] = str(report_path)
     return results
 

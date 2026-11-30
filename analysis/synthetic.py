@@ -320,10 +320,8 @@ def generate_synthetic_session(
     grv_quats[flip_mask] *= -1.0
     acc_dev = _rot_world_to_device(a_world, grv_quats)
 
-    sess_dir = out_dir / session_id
-    sess_dir.mkdir(parents=True, exist_ok=True)
-
-    # Write sensors.csv
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Build all five file payloads in memory so ZIP generation never modifies or deletes any existing directory
     gap_start_s = inject_gap_s if inject_gap_s is not None else -10.0
     gap_end_s = gap_start_s + 0.80  # 0.8 s gap (> 0.5 s)
 
@@ -352,8 +350,7 @@ def generate_synthetic_session(
         te = int(t_prs_ns[j])
         tr = te + 3_000_000
         sensor_lines.append(f"PRS,{te},{tr},{prs_vals[j]:.4f},,,,3\n")
-
-    (sess_dir / "sensors.csv").write_text("".join(sensor_lines), encoding="utf-8")
+    sensors_text = "".join(sensor_lines)
 
     # Write wifi.csv and scans.csv (simulating S25 Ultra dual-band sweep: 2.4 GHz ~5.5 s lag, 5 GHz ~0.15 s lag)
     wifi_lines = [",".join(WIFI_HEADER) + "\n"]
@@ -406,8 +403,8 @@ def generate_synthetic_session(
             t_seen_us = max(0, (t_rec_ns - age_from_recv_ns) // 1000)
             wifi_lines.append(f"{scan_id},{t_rec_ns},{t_seen_us},{ap_id},{rssi},{freq},0\n")
 
-    (sess_dir / "wifi.csv").write_text("".join(wifi_lines), encoding="utf-8")
-    (sess_dir / "scans.csv").write_text("".join(scan_lines), encoding="utf-8")
+    wifi_text = "".join(wifi_lines)
+    scans_text = "".join(scan_lines)
 
     # Write events.csv
     ev_lines = [",".join(EVENTS_HEADER) + "\n"]
@@ -447,7 +444,7 @@ def generate_synthetic_session(
             f"deleted,1,2,,,{carry},up,edit,100,2\n"
         )
 
-    (sess_dir / "events.csv").write_text("".join(ev_lines), encoding="utf-8")
+    events_text = "".join(ev_lines)
 
     # Write session.json
     meta = {
@@ -471,17 +468,27 @@ def generate_synthetic_session(
         "permissions": {"fine_location": True, "wifi_state": True},
         "sync_beeps": [{"kind": "start", "t_elapsed_ns": start_elapsed_ns + 1_500_000_000}],
     }
-    (sess_dir / "session.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    meta_text = json.dumps(meta, indent=2, ensure_ascii=False)
+
+    payloads = {
+        "session.json": meta_text,
+        "sensors.csv": sensors_text,
+        "wifi.csv": wifi_text,
+        "scans.csv": scans_text,
+        "events.csv": events_text,
+    }
 
     if as_zip:
         zpath = out_dir / f"{session_id}.zip"
         with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for fname in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv"):
-                zf.write(sess_dir / fname, arcname=f"{session_id}/{fname}")
-        for f in sess_dir.iterdir():
-            f.unlink()
-        sess_dir.rmdir()
+            for fname, content in payloads.items():
+                zf.writestr(f"{session_id}/{fname}", content.encode("utf-8"))
         return zpath
+
+    sess_dir = out_dir / session_id
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    for fname, content in payloads.items():
+        (sess_dir / fname).write_text(content, encoding="utf-8")
     return sess_dir
 
 

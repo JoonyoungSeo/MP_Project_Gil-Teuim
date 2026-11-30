@@ -257,11 +257,11 @@ def _score_lobby_candidates(
     mag_feat: Optional[Tuple[float, float]],
     use_wifi: bool,
 ) -> Tuple[Optional[str], float, float]:
-    """Return (best_lobby, best_score, margin_vs_second) among registered lobbies on `floor_label`."""
+    """Return (best_lobby, best_score, margin_vs_second) strictly among registered lobbies on `floor_label`.
+
+    If `floor_label` has no registered departure lobby template, returns `(None, 0.0, 0.0)` to abstain.
+    """
     cands = [t for (fl, _), t in model.templates.items() if fl == floor_label]
-    if not cands:
-        # Fallback to all lobbies if floor unknown
-        cands = list(model.templates.values())
     if not cands:
         return None, 0.0, 0.0
 

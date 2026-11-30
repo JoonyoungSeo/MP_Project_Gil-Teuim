@@ -93,14 +93,36 @@ def evaluate_windows(
     }
 
 
+def _union_duration_ns(intervals: Sequence[Tuple[int, int]]) -> int:
+    """Compute union length (ns) of half-open intervals `[start, end)`."""
+    valid = sorted((s, e) for s, e in intervals if e > s)
+    if not valid:
+        return 0
+    total = 0
+    cur_s, cur_e = valid[0]
+    for s, e in valid[1:]:
+        if s <= cur_e:
+            cur_e = max(cur_e, e)
+        else:
+            total += cur_e - cur_s
+            cur_s, cur_e = s, e
+    total += cur_e - cur_s
+    return total
+
+
 def _session_non_ride_hours(session: SessionData, windows: Sequence[WindowRecord]) -> Tuple[float, float]:
-    """Return (total_non_ride_hours, stairs_and_door_hours) for a session from its windows."""
+    """Return `(total_non_ride_hours, stairs_and_door_hours)` within the evaluated window span."""
     if not windows:
         return 0.0, 0.0
     win_dur_hr = sum((w.t_end_ns - w.t_start_ns) for w in windows if w.target_class == "neither") / (3600.0 * 1e9)
-    sd_dur_hr = sum(
-        (w.t_end_ns - w.t_start_ns) for w in windows if w.raw_kind in STAIRS_AND_DOOR_KINDS
-    ) / (3600.0 * 1e9)
+    span_start = min(w.t_start_ns for w in windows)
+    span_end = max(w.t_end_ns for w in windows)
+    sd_intervals = [
+        (max(span_start, ev.t_start_ns), min(span_end, ev.t_end_ns))
+        for ev in session.events
+        if ev.kind in STAIRS_AND_DOOR_KINDS
+    ]
+    sd_dur_hr = _union_duration_ns(sd_intervals) / (3600.0 * 1e9)
     return float(win_dur_hr), float(sd_dur_hr)
 
 
@@ -222,13 +244,9 @@ def evaluate_events(
     overall_f1 = (2 * overall_p * overall_r / (overall_p + overall_r)) if (overall_p + overall_r) > 0 else 0.0
     macro_f1 = float(np.mean([per_class[c]["f1"] for c in POSITIVE_CLASSES]))
 
-    fp_per_non_ride_hr = float(total_fp / non_ride_hr) if non_ride_hr > 1e-6 else 0.0
-    # Use total non-ride hours if no stairs/door segments exist, else stairs+door specific FP/hr
-    stairs_door_fp_hr = (
-        float(stairs_door_fp / stairs_door_hr)
-        if stairs_door_hr > 1e-6
-        else (float(stairs_door_fp / non_ride_hr) if non_ride_hr > 1e-6 else 0.0)
-    )
+    fp_per_non_ride_hr = float(total_fp / non_ride_hr) if non_ride_hr > 1e-6 else None
+    # Leave stairs/door FP/hr undefined (None) whenever there is no stairs/wait/pass exposure
+    stairs_door_fp_hr = float(stairs_door_fp / stairs_door_hr) if stairs_door_hr > 1e-6 else None
 
     return {
         "per_class": per_class,
@@ -273,6 +291,7 @@ def paired_session_bootstrap(
         return {
             "n_sessions": 0,
             "n_bootstrap": n_bootstrap,
+            "seed": int(seed),
             "window_pos_f1_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
             "event_pos_f1_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
             "fp_hr_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
@@ -374,6 +393,7 @@ def paired_session_bootstrap(
     return {
         "n_sessions": n_s,
         "n_bootstrap": n_bootstrap,
+        "seed": int(seed),
         "window_pos_f1_diff": _pack(pt_win, boot_win),
         "event_pos_f1_diff": _pack(pt_ev, boot_ev),
         "fp_hr_diff": _pack(pt_fp, boot_fp),
@@ -390,39 +410,49 @@ def evaluate_h1_preregistration(
 ) -> Dict[str, Any]:
     """Apply preregistered H1 decision criteria on external test building B (ganseok_stn).
 
-    Enforces the preregistered B = 2000 bootstrap replicate minimum before issuing a formal
-    `supported` or `refuted` verdict; smaller exploratory counts return `exploratory_withheld`.
+    - Enforces the exact fixed preregistered bootstrap specification (`B = 2000`, `seed = 42`);
+      any other draw count or seed withholds the formal verdict as `exploratory_withheld`.
+    - Withholds `supported` (returns `inconclusive`) if stairs/door exposure is absent (rate undefined).
     """
     ev_gt_ev = base_ev["per_class"]["elevator"]["gt_total"]
     ev_gt_es = base_ev["per_class"]["escalator"]["gt_total"]
     n_boot = int(bootstrap_res.get("n_bootstrap", 0))
-    min_boot = int(PREREG_CRITERIA["min_bootstrap_replicates"])
-    meets_prereg_bootstrap = n_boot >= min_boot
+    boot_seed = bootstrap_res.get("seed")
+    req_boot = int(PREREG_CRITERIA["prereg_bootstrap_replicates"])
+    req_seed = int(PREREG_CRITERIA["prereg_bootstrap_seed"])
+    matches_prereg_bootstrap = (n_boot == req_boot) and (boot_seed == req_seed)
+
+    base_sd_fp = base_ev.get("stairs_door_fp_per_hr")
+    full_sd_fp = full_ev.get("stairs_door_fp_per_hr")
+    has_sd_exposure = (base_sd_fp is not None) and (full_sd_fp is not None)
 
     sufficient_sample = (
         n_sessions >= PREREG_CRITERIA["min_external_sessions"]
         and ev_gt_ev >= PREREG_CRITERIA["min_external_events_per_class"]
         and ev_gt_es >= PREREG_CRITERIA["min_external_events_per_class"]
+        and has_sd_exposure
     )
 
     delta_f1 = full_win["two_pos_macro_f1"] - base_win["two_pos_macro_f1"]
     ci_low = bootstrap_res["window_pos_f1_diff"]["ci_low"]
     ev_rec_drop = base_ev["per_class"]["elevator"]["recall"] - full_ev["per_class"]["elevator"]["recall"]
     es_rec_drop = base_ev["per_class"]["escalator"]["recall"] - full_ev["per_class"]["escalator"]["recall"]
-    fp_hr_delta = full_ev["stairs_door_fp_per_hr"] - base_ev["stairs_door_fp_per_hr"]
+    fp_hr_delta = (float(full_sd_fp) - float(base_sd_fp)) if has_sd_exposure else None
 
     checks = {
         "delta_pos_f1_ge_0_03": bool(delta_f1 >= PREREG_CRITERIA["min_delta_pos_f1"]),
         "bootstrap_ci_excludes_zero_positive": bool(ci_low > 0.0),
         "elevator_recall_drop_le_0_05": bool(ev_rec_drop <= PREREG_CRITERIA["max_event_recall_drop"] + 1e-9),
         "escalator_recall_drop_le_0_05": bool(es_rec_drop <= PREREG_CRITERIA["max_event_recall_drop"] + 1e-9),
-        "stairs_door_fp_hr_no_worse": bool(fp_hr_delta <= PREREG_CRITERIA["max_stairs_door_fp_hr_increase"] + 1e-9),
-        "prereg_bootstrap_ge_2000": bool(meets_prereg_bootstrap),
+        "stairs_door_fp_hr_no_worse": bool(
+            fp_hr_delta is not None and fp_hr_delta <= PREREG_CRITERIA["max_stairs_door_fp_hr_increase"] + 1e-9
+        ),
+        "prereg_bootstrap_exact_spec": bool(matches_prereg_bootstrap),
     }
 
     if not sufficient_sample:
         verdict = "inconclusive"
-    elif not meets_prereg_bootstrap:
+    elif not matches_prereg_bootstrap:
         verdict = "exploratory_withheld"
     elif all(checks.values()):
         verdict = "supported"
@@ -432,9 +462,12 @@ def evaluate_h1_preregistration(
     return {
         "verdict": verdict,
         "sufficient_sample": sufficient_sample,
-        "exploratory_bootstrap": not meets_prereg_bootstrap,
+        "has_stairs_door_exposure": has_sd_exposure,
+        "exploratory_bootstrap": not matches_prereg_bootstrap,
         "n_bootstrap": n_boot,
-        "required_bootstrap": min_boot,
+        "required_bootstrap": req_boot,
+        "bootstrap_seed": boot_seed,
+        "required_bootstrap_seed": req_seed,
         "n_sessions": int(n_sessions),
         "gt_counts": {"elevator": int(ev_gt_ev), "escalator": int(ev_gt_es)},
         "delta_pos_f1": float(delta_f1),
@@ -442,6 +475,6 @@ def evaluate_h1_preregistration(
         "bootstrap_ci_high": float(bootstrap_res["window_pos_f1_diff"]["ci_high"]),
         "elevator_recall_drop": float(ev_rec_drop),
         "escalator_recall_drop": float(es_rec_drop),
-        "stairs_door_fp_hr_delta": float(fp_hr_delta),
+        "stairs_door_fp_hr_delta": fp_hr_delta,
         "checks": checks,
     }
