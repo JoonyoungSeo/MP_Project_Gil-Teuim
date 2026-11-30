@@ -99,8 +99,9 @@ public final class FacilityManager {
         // 건물별 기압/층 기울기 보정(명확히 다른 두 층 + 유효 ΔP 인 경우)
         Integer fFromIdx = LobbyReIdEngine.parseFloorNumber(floor);
         Integer fToIdx = LobbyReIdEngine.parseFloorNumber(toFl);
-        if (fFromIdx != null && fToIdx != null && !fFromIdx.equals(fToIdx) && Double.isFinite(cand.deltaPressureHpa)) {
-            double obsRate = cand.deltaPressureHpa / (double) (fToIdx - fFromIdx);
+        Double deltaP = finiteOrNull(cand.deltaPressureHpa);
+        if (fFromIdx != null && fToIdx != null && !fFromIdx.equals(fToIdx) && deltaP != null) {
+            double obsRate = deltaP / (double) (fToIdx - fFromIdx);
             if (obsRate <= -0.15 && obsRate >= -0.90) {
                 BuildingEntity b = dao.building(cand.buildingId);
                 if (b != null) {
@@ -110,16 +111,19 @@ public final class FacilityManager {
             }
         }
 
-        // 로비 지문 저장(신규 확인 시)
-        if (!wasAlreadyConfirmed && (!clean(cand.apIdsCsv).isEmpty() || Double.isFinite(cand.magMedian))) {
+        // 로비 지문 저장(신규 확인 시; 결측 측정값은 NULL 로 명시 저장)
+        Double magMed = finiteOrNull(cand.magMedian);
+        Double magIqr = finiteOrNull(cand.magIqr);
+        boolean hasMag = magMed != null && magIqr != null;
+        if (!wasAlreadyConfirmed && (!clean(cand.apIdsCsv).isEmpty() || hasMag)) {
             LobbyFingerprintEntity fp = new LobbyFingerprintEntity();
             fp.buildingId = cand.buildingId;
             fp.facilityId = fac.id;
             fp.floorLabel = floor;
             fp.lobbyName = lobby;
             fp.apIdsCsv = clean(cand.apIdsCsv);
-            fp.magMedian = cand.magMedian;
-            fp.magIqr = cand.magIqr;
+            fp.magMedian = hasMag ? magMed : null;
+            fp.magIqr = hasMag ? magIqr : null;
             fp.createdWallMs = now;
             dao.insertFingerprint(fp);
         }
@@ -201,9 +205,11 @@ public final class FacilityManager {
             }
             Set<String> aps = splitCsvSet(fp.apIdsCsv);
             if (!aps.isEmpty()) tmpl.apSets.add(aps);
-            if (Double.isFinite(fp.magMedian) && Double.isFinite(fp.magIqr)) {
-                tmpl.magMeds.add(fp.magMedian);
-                tmpl.magIqrs.add(fp.magIqr);
+            Double med = finiteOrNull(fp.magMedian);
+            Double iqr = finiteOrNull(fp.magIqr);
+            if (med != null && iqr != null) {
+                tmpl.magMeds.add(med);
+                tmpl.magIqrs.add(iqr);
             }
         }
         return new ArrayList<>(byKey.values());
@@ -328,6 +334,14 @@ public final class FacilityManager {
             sb.append(s.trim());
         }
         return sb.toString();
+    }
+
+    public static Double finiteOrNull(double v) {
+        return Double.isFinite(v) ? v : null;
+    }
+
+    public static Double finiteOrNull(Double v) {
+        return (v != null && Double.isFinite(v)) ? v : null;
     }
 
     private static String clean(String s) { return s == null ? "" : s.trim(); }

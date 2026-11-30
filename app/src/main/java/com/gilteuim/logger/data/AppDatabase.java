@@ -53,8 +53,8 @@ public abstract class AppDatabase extends RoomDatabase {
                     + "`floorLabel` TEXT, "
                     + "`lobbyName` TEXT, "
                     + "`apIdsCsv` TEXT, "
-                    + "`magMedian` REAL NOT NULL, "
-                    + "`magIqr` REAL NOT NULL, "
+                    + "`magMedian` REAL, "
+                    + "`magIqr` REAL, "
                     + "`createdWallMs` INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_lobby_fingerprint_buildingId` ON `lobby_fingerprint` (`buildingId`)");
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_lobby_fingerprint_facilityId` ON `lobby_fingerprint` (`facilityId`)");
@@ -80,9 +80,9 @@ public abstract class AppDatabase extends RoomDatabase {
                     + "`isNewLobby` INTEGER NOT NULL, "
                     + "`matchedFacilityId` INTEGER NOT NULL, "
                     + "`apIdsCsv` TEXT, "
-                    + "`magMedian` REAL NOT NULL, "
-                    + "`magIqr` REAL NOT NULL, "
-                    + "`deltaPressureHpa` REAL NOT NULL, "
+                    + "`magMedian` REAL, "
+                    + "`magIqr` REAL, "
+                    + "`deltaPressureHpa` REAL, "
                     + "`notificationId` INTEGER NOT NULL, "
                     + "`eventId` TEXT)");
             db.execSQL("CREATE INDEX IF NOT EXISTS `index_ride_candidate_buildingId` ON `ride_candidate` (`buildingId`)");

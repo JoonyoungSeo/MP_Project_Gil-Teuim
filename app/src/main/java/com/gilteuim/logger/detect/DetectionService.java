@@ -346,7 +346,7 @@ public class DetectionService extends Service {
         e.tStartNs = rc.tStartNs;
         e.tEndNs = rc.tEndNs;
         e.detectedWallMs = System.currentTimeMillis();
-        e.confidence = rc.confidence;
+        e.confidence = Double.isFinite(rc.confidence) ? rc.confidence : 0.0;
         e.fromFloor = rc.fromFloor;
         e.toFloor = rc.toFloor;
         e.deltaFloors = rc.deltaFloors;
@@ -355,9 +355,9 @@ public class DetectionService extends Service {
         e.isNewLobby = rc.isNewLobby;
         e.matchedFacilityId = rc.matchedFacilityId;
         e.apIdsCsv = FacilityManager.joinCsv(rc.freshTopAps);
-        e.magMedian = rc.magMedian;
-        e.magIqr = rc.magIqr;
-        e.deltaPressureHpa = rc.deltaPressureHpa;
+        e.magMedian = FacilityManager.finiteOrNull(rc.magMedian);
+        e.magIqr = FacilityManager.finiteOrNull(rc.magIqr);
+        e.deltaPressureHpa = FacilityManager.finiteOrNull(rc.deltaPressureHpa);
         e.id = dao.insertCandidate(e);
         e.notificationId = RideNotifier.notificationIdFor(e.id);
         dao.updateCandidate(e);

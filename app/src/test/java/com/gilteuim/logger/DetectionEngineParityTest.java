@@ -405,6 +405,12 @@ public class DetectionEngineParityTest {
         assertEquals("B1,1,3", com.gilteuim.logger.detect.FacilityManager.mergeFloorsCsv("B1,1", "1", "3"));
         assertEquals("동문 엘리베이터", com.gilteuim.logger.detect.FacilityManager.defaultFacilityName("동문", "1", "elevator"));
         assertEquals("2층 에스컬레이터", com.gilteuim.logger.detect.FacilityManager.defaultFacilityName("", "2", "escalator"));
+
+        // SQLite NOT NULL 위반 방지: NaN/Infinity 측정값은 명시적으로 null 로 변환되어야 함
+        assertNull(com.gilteuim.logger.detect.FacilityManager.finiteOrNull(Double.NaN));
+        assertNull(com.gilteuim.logger.detect.FacilityManager.finiteOrNull(Double.POSITIVE_INFINITY));
+        assertNull(com.gilteuim.logger.detect.FacilityManager.finiteOrNull((Double) null));
+        assertEquals(Double.valueOf(-0.84), com.gilteuim.logger.detect.FacilityManager.finiteOrNull(-0.84));
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {

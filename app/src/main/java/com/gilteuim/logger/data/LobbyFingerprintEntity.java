@@ -13,7 +13,7 @@ public class LobbyFingerprintEntity {
     public String floorLabel = "";
     public String lobbyName = "";
     public String apIdsCsv = ""; // 쉼표 구분 HMAC AP IDs
-    public double magMedian = Double.NaN;
-    public double magIqr = Double.NaN;
+    public Double magMedian;
+    public Double magIqr;
     public long createdWallMs = 0L;
 }

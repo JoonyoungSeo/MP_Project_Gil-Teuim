@@ -28,9 +28,9 @@ public class RideCandidateEntity {
     public boolean isNewLobby;
     public long matchedFacilityId;
     public String apIdsCsv = "";
-    public double magMedian = Double.NaN;
-    public double magIqr = Double.NaN;
-    public double deltaPressureHpa = Double.NaN;
+    public Double magMedian;
+    public Double magIqr;
+    public Double deltaPressureHpa;
     public int notificationId;
     public String eventId = "";
 }
