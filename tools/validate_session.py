@@ -163,14 +163,27 @@ def check_wifi(wifi_text, scans_text, meta, rep):
             rep.warn(f"wifi.csv: 관측 나이가 음수인 행 {w['negative_age_rows']}개")
     srows = read_csv(scans_text, SCANS_HEADER, rep, "scans.csv")
     w["scans"] = len(srows)
-    w["scan_status"] = dict(Counter(r[5] for r in srows if len(r) == 6))
-    w["scan_source"] = dict(Counter(r[3] for r in srows if len(r) == 6))
-    for r in srows:
-        if len(r) == 6 and r[3] not in ("active", "passive", "lobby_mark"):
-            rep.err(f"scans.csv: 알 수 없는 source {r[3]}")
+    # 행 단위 검증: 열 수·숫자 형식이 잘못된 행은 줄 번호와 함께 오류로 기록하고 나머지로 계속한다.
+    good = []
+    for ln, r in enumerate(srows, start=2):
+        if len(r) != 6:
+            rep.err(f"scans.csv:{ln} 열 수 {len(r)} != 6")
+            continue
+        try:
+            t_req = int(r[1]) if r[1] != "" else None
+            if r[2] != "":
+                int(r[2])
+        except ValueError:
+            rep.err(f"scans.csv:{ln} 숫자 형식 오류 (t_request_ns/t_recv_ns): {r[1]!r}, {r[2]!r}")
+            continue
+        if r[3] not in ("active", "passive", "lobby_mark"):
+            rep.err(f"scans.csv:{ln} 알 수 없는 source {r[3]}")
+        good.append((r, t_req))
+    w["scan_status"] = dict(Counter(r[5] for r, _ in good))
+    w["scan_source"] = dict(Counter(r[3] for r, _ in good))
     # 120초 내 능동 요청(active + lobby_mark, 버킷 거절 제외) ≤ 4회. lobby_mark 만 있는 로그도 검사한다.
-    ts = sorted(int(r[1]) for r in srows
-                if len(r) == 6 and r[3] in ("active", "lobby_mark") and r[1] and r[5] != "bucket_denied")
+    ts = sorted(t for r, t in good
+                if r[3] in ("active", "lobby_mark") and t is not None and r[5] != "bucket_denied")
     if ts:
         worst = 0
         for i, t0 in enumerate(ts):
@@ -290,7 +303,12 @@ def main():
     reports = []
     for path in args.paths:
         for sid, files in load_sources(path).items():
-            reports.append(validate_session(files, f"{Path(path).name}:{sid}"))
+            try:
+                reports.append(validate_session(files, f"{Path(path).name}:{sid}"))
+            except Exception as e:  # 한 세션의 예기치 못한 손상이 다른 세션의 결과를 가리지 않도록
+                bad = Report(f"{Path(path).name}:{sid}")
+                bad.err(f"검증 중 예외: {type(e).__name__}: {e}")
+                reports.append(bad)
     if not reports:
         print("검증할 세션이 없습니다.", file=sys.stderr)
         return 2

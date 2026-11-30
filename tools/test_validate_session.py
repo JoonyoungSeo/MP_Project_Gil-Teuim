@@ -36,6 +36,17 @@ class ScanBudget(unittest.TestCase):
         rows.append((45_000_000_000, "lobby_mark", "bucket_denied"))  # 거절은 요청으로 세지 않음
         self.assertEqual(run(rows).errors, [])
 
+    def test_malformed_rows_reported_per_line_and_budget_continues(self):
+        text = HDR + "1,abc,200,lobby_mark,true,ok\n" + "2,100,x,active,true,ok\n" + "3,1,2,3\n"
+        text += "".join(f"{i + 4},{i * 10_000_000_000},{i * 10_000_000_000 + 1},lobby_mark,true,ok\n" for i in range(5))
+        rep = v.Report("t")
+        v.check_wifi(WIFI, text, {}, rep)  # 예외 없이 끝나야 한다
+        joined = "\n".join(rep.errors)
+        self.assertIn("scans.csv:2 숫자 형식 오류", joined)
+        self.assertIn("scans.csv:3 숫자 형식 오류", joined)
+        self.assertIn("scans.csv:4 열 수 4 != 6", joined)
+        self.assertIn("120초", joined)  # 유효한 행만으로 예산 검사는 계속된다
+
     def test_unknown_source_is_error(self):
         self.assertTrue(run([(0, "bogus", "ok")]).errors)
 
