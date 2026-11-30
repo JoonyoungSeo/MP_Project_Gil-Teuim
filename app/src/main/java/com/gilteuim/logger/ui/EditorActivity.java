@@ -62,6 +62,11 @@ public class EditorActivity extends BaseActivity {
         dao = AppDatabase.get(this).dao();
         session = dao.session(getIntent().getStringExtra(EXTRA_SESSION));
         if (session == null) { finish(); return; }
+        if ("recording".equals(session.status)) {
+            Toast.makeText(this, R.string.session_recording_blocked, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         timeline = findViewById(R.id.timeline);
         eventList = findViewById(R.id.event_list);
         panel = findViewById(R.id.edit_panel);

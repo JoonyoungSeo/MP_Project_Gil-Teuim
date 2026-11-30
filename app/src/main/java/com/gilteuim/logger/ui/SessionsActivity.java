@@ -60,16 +60,35 @@ public class SessionsActivity extends BaseActivity {
         findViewById(R.id.btn_zip).setOnClickListener(v -> makeZip());
     }
 
-    @Override protected void onResume() {
-        super.onResume();
+    private final android.os.Handler refreshHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable refreshTick = new Runnable() {
+        @Override public void run() {
+            reloadList();
+            boolean anyRecording = false;
+            for (SessionEntity s : items) if (isRecording(s)) anyRecording = true;
+            if (anyRecording) refreshHandler.postDelayed(this, 2000);
+        }
+    };
+
+    private void reloadList() {
         items.clear();
         items.addAll(dao.sessions());
         list.getAdapter().notifyDataSetChanged();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        refreshHandler.post(refreshTick);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        refreshHandler.removeCallbacks(refreshTick);
+    }
+
     private void makeZip() {
         List<File> dirs = new ArrayList<>();
-        for (SessionEntity s : items) if (checked.contains(s.sessionId)) dirs.add(new File(s.folderPath));
+        for (SessionEntity s : items) if (checked.contains(s.sessionId) && !isRecording(s)) dirs.add(new File(s.folderPath));
         if (dirs.isEmpty()) { Snackbar.make(list, R.string.select_sessions, Snackbar.LENGTH_SHORT).show(); return; }
         File exp = getExternalFilesDir("exports");
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -112,7 +131,17 @@ public class SessionsActivity extends BaseActivity {
         try { startActivity(Intent.createChooser(i, getString(R.string.share))); } catch (ActivityNotFoundException ignored) { }
     }
 
+    /** 서비스가 아직 파일을 쓰고 있는 세션: 삭제·편집·내보내기 금지. */
+    private static boolean isRecording(SessionEntity s) {
+        return "recording".equals(s.status);
+    }
+
+    private void blocked() {
+        Snackbar.make(list, R.string.session_recording_blocked, Snackbar.LENGTH_SHORT).show();
+    }
+
     private void confirmDelete(SessionEntity s) {
+        if (isRecording(s)) { blocked(); return; }
         new AlertDialog.Builder(this).setMessage(R.string.delete_session_q)
                 .setPositiveButton(R.string.delete, (d, w) -> {
                     deleteRec(new File(s.folderPath));
@@ -140,11 +169,14 @@ public class SessionsActivity extends BaseActivity {
             h.sub.setText(s.status + " · " + dur / 60 + "분 " + dur % 60 + "초 · " + s.carry + "\n센서 "
                     + (s.accRows + s.gyrRows + s.magRows + s.grvRows + s.prsRows) + "행 · Wi-Fi " + s.wifiRows
                     + "행 · 공백>0.5s " + s.gapOver500msCount + " · 최대 공백 " + s.maxGapMs + "ms");
+            boolean rec = isRecording(s);
+            if (rec) checked.remove(s.sessionId);
             h.check.setOnCheckedChangeListener(null);
-            h.check.setChecked(checked.contains(s.sessionId));
+            h.check.setEnabled(!rec);
+            h.check.setChecked(!rec && checked.contains(s.sessionId));
             h.check.setOnCheckedChangeListener((b, c) -> { if (c) checked.add(s.sessionId); else checked.remove(s.sessionId); });
-            h.itemView.setOnClickListener(v -> startActivity(new Intent(SessionsActivity.this, EditorActivity.class)
-                    .putExtra(EditorActivity.EXTRA_SESSION, s.sessionId)));
+            h.itemView.setOnClickListener(v -> { if (rec) { blocked(); return; } startActivity(new Intent(SessionsActivity.this, EditorActivity.class)
+                    .putExtra(EditorActivity.EXTRA_SESSION, s.sessionId)); });
             h.itemView.setOnLongClickListener(v -> { confirmDelete(s); return true; });
         }
 
