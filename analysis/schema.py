@@ -36,7 +36,8 @@ RAW_KIND_TO_TARGET: Dict[str, str] = {
 
 HARD_NEGATIVE_KINDS: Tuple[str, ...] = ("wait", "pass")
 STAIRS_AND_DOOR_KINDS: Tuple[str, ...] = ("stairs", "wait", "pass")
-VALID_SPLIT_ROLES: Tuple[str, ...] = ("train", "val", "test_internal", "test_external")
+VALID_SPLIT_ROLES: Tuple[str, ...] = ("train", "val", "test_internal", "test_external", "dev")
+DEV_BUILDINGS = {"dev_home"}
 EXTERNAL_TEST_BUILDINGS = {"ganseok_stn"}
 
 BUILDING_ALIASES: Dict[str, str] = {
@@ -313,8 +314,16 @@ def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
     all_dates_by_bldg: Dict[str, set[str]] = {}
 
     for s in sessions:
-        all_dates_by_bldg.setdefault(s.building_key, set()).add(s.start_date_kst)
         role = (s.split_role or "").strip().lower()
+        if role == "dev" or s.building_key in DEV_BUILDINGS:
+            if s.building_key in EXTERNAL_TEST_BUILDINGS:
+                raise ExternalTestLockError(
+                    f"Session {s.session_id} belongs to external test building "
+                    f"{s.building_key!r} and cannot be assigned split_role='dev'."
+                )
+            assigned[s.session_id] = "dev"
+            continue
+        all_dates_by_bldg.setdefault(s.building_key, set()).add(s.start_date_kst)
         if role in VALID_SPLIT_ROLES:
             if s.building_key in EXTERNAL_TEST_BUILDINGS and role != "test_external":
                 raise ExternalTestLockError(

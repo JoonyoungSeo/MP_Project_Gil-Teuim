@@ -111,6 +111,7 @@ def run_pipeline(
         "val": [],
         "test_internal": [],
         "test_external": [],
+        "dev": [],
     }
     for r in refs:
         role = r.split_role or "train"
@@ -119,9 +120,9 @@ def run_pipeline(
     if not refs_by_role["train"]:
         raise ValueError("No 'train' sessions found after splitting.")
 
-    # Sanity check: zero session overlap across splits
+    # Sanity check: zero session overlap across splits (excluding dev test recordings from modeling)
     seen_sids: set[str] = set()
-    for role in ("train", "val", "test_internal", "test_external"):
+    for role in ("train", "val", "test_internal", "test_external", "dev"):
         role_sids = {r.session_id for r in refs_by_role[role]}
         overlap = seen_sids & role_sids
         if overlap:

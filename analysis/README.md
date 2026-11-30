@@ -4,6 +4,12 @@
 
 사전 등록 연구 설계 및 H1 판정 기준은 [PREREGISTRATION.md](PREREGISTRATION.md)를 참고하세요.
 
+## 0. 현장 수집 후 사용자가 할 일 (3줄 요약)
+
+1. **ZIP 넣기**: 폰에서 내보낸 세션 ZIP 파일을 저장소 밖 `~/GilTeuim_data/raw/` 폴더에 복사합니다(저장소 커밋 금지).
+2. **명령 1줄**: `.venv/bin/python -m analysis.intake --raw ~/GilTeuim_data/raw --out ~/GilTeuim_data/runs/$(date +%Y-%m-%d)` 실행 (`validate_session.py` 검증·이상치 경고·기압/가속도 그래프·`train` 전용 탐색 특징 분포 생성, 건물 B는 자동 잠금 유지).
+3. **리포트 열기**: `~/GilTeuim_data/runs/<날짜>/intake_report.md`를 열어 `PASS` 여부와 경고 항목을 확인합니다.
+
 ## 1. 환경 설정 (Python 3.12 권장)
 
 ```bash

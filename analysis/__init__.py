@@ -11,5 +11,6 @@ __all__ = [
     "reid",
     "export_model",
     "report",
+    "intake",
     "synthetic",
 ]

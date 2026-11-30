@@ -78,6 +78,11 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 1. 세션 화면에서 세션 체크 → 'ZIP 만들기' → 다이얼로그의 `adb pull` 명령을 PC 에서 실행(또는 '저장…').
 2. `python3 tools/validate_session.py <받은 zip>` → 센서별 Hz·공백, 이벤트 범위, Wi-Fi 관측 나이 출력과 `결과: PASS` 확인. `WARN`/`ERROR` 가 있으면 줄을 그대로 보고.
 
+**5. 수집 직후 품질·탐색 리포트 (사용자가 할 일 3줄)**
+1. **ZIP 넣기**: 내보낸 세션 ZIP을 저장소 밖 `~/GilTeuim_data/raw/`에 넣습니다(커밋 금지).
+2. **명령 1줄**: `.venv/bin/python -m analysis.intake --raw ~/GilTeuim_data/raw --out ~/GilTeuim_data/runs/$(date +%Y-%m-%d)` 실행.
+3. **리포트 열기**: `~/GilTeuim_data/runs/<날짜>/intake_report.md`에서 검증 결과·이상치 경고·기압/가속도 그래프를 확인합니다(자세한 분석 실행법은 [analysis/README.md](analysis/README.md) 참고).
+
 ### 개발자 테스트 데이터 (삭제 필요)
 - 세션 `64f2d5e0-2f6b-4d20-8537-286053ad2b95` (2026-12-01 02:51 KST, 건물 'TestA', 집에서 약 1분 수집 후 강제 종료 → aborted) 와
   진단 `diag_20261201_024925_info.json`, `diag_20261201_025028_rate.json`(충전 중 측정)은 **개발자 동작 검증용이며 연구 데이터가 아니다.**
