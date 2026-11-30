@@ -377,6 +377,7 @@ public class CollectionService extends Service {
         for (SessionEntity s : dao.recordingSessions()) {
             s.status = "aborted";
             if (s.endElapsedNs == 0) s.endElapsedNs = s.lastFlushElapsedNs;
+            countRows(s);
             dao.updateSession(s);
             File dir = new File(s.folderPath);
             try {
@@ -391,6 +392,46 @@ public class CollectionService extends Service {
                 }
             } catch (Exception ignored) { }
         }
+    }
+
+    /** 비정상 종료 세션: 파일에서 행 수를 다시 센다(통계는 정상 종료 때만 저장되므로). */
+    static void countRows(SessionEntity s) {
+        long[] r = new long[5];
+        long[] prev = new long[5];
+        long gaps = 0, maxGapNs = 0;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(new File(s.folderPath, "sensors.csv")), java.nio.charset.StandardCharsets.UTF_8))) {
+            String line = br.readLine();
+            while ((line = br.readLine()) != null) {
+                String[] f = line.split(",", 4);
+                if (f.length < 3) continue;
+                int i = java.util.Arrays.asList(SensorRecorder.NAMES).indexOf(f[0]);
+                if (i < 0) continue;
+                r[i]++;
+                try {
+                    long t = Long.parseLong(f[1]);
+                    if (prev[i] != 0) {
+                        long d = t - prev[i];
+                        if (d > 500_000_000L) gaps++;
+                        if (d > maxGapNs) maxGapNs = d;
+                    }
+                    prev[i] = t;
+                } catch (NumberFormatException ignored) { }
+            }
+        } catch (IOException ignored) { }
+        s.accRows = r[0]; s.gyrRows = r[1]; s.magRows = r[2]; s.grvRows = r[3]; s.prsRows = r[4];
+        s.gapOver500msCount = gaps;
+        s.maxGapMs = maxGapNs / 1_000_000L;
+        s.wifiRows = Math.max(0, lines(new File(s.folderPath, "wifi.csv")) - 1);
+        s.scanRows = Math.max(0, lines(new File(s.folderPath, "scans.csv")) - 1);
+    }
+
+    private static long lines(File f) {
+        long n = 0;
+        try (java.io.BufferedReader br = new java.io.BufferedReader(new java.io.FileReader(f))) {
+            while (br.readLine() != null) n++;
+        } catch (IOException ignored) { }
+        return n;
     }
 
     public static List<EventEntity> latestEvents(AppDao dao, String sessionId) {

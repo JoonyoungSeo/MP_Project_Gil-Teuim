@@ -86,7 +86,7 @@ public class SessionsActivity extends BaseActivity {
         Snackbar.make(list, getString(R.string.zip_done, out.getName()), Snackbar.LENGTH_INDEFINITE)
                 .setAction(R.string.save_to, v -> createDoc.launch(out.getName()))
                 .show();
-        new AlertDialog.Builder(this).setTitle(R.string.zip_done).setMessage(out.getAbsolutePath()
+        new AlertDialog.Builder(this).setTitle(getString(R.string.zip_done, out.getName())).setMessage(out.getAbsolutePath()
                         + "\n\nadb pull " + out.getAbsolutePath())
                 .setPositiveButton(R.string.save_to, (d, w) -> createDoc.launch(out.getName()))
                 .setNeutralButton(R.string.share, (d, w) -> share(out))
