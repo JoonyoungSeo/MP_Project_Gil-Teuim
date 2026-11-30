@@ -226,24 +226,56 @@ def _plot_lobby_reid(reid_res: Dict[str, Any], out_path: Path) -> Optional[str]:
         ("Lobby Auto Rate", "lobby_auto_rate", 0.70),
     ]
     labels = [m[0] for m in metrics]
-    vals_on = [float(w_on.get(m[1]) or 0.0) for m in metrics]
-    vals_off = [float(w_off.get(m[1]) or 0.0) for m in metrics]
+    raw_on = [w_on.get(m[1]) for m in metrics]
+    raw_off = [w_off.get(m[1]) for m in metrics]
+    if all(v is None for v in raw_on + raw_off):
+        return None
 
     x = np.arange(len(labels))
     width = 0.34
     win_s = reid_res.get("primary_wifi_max_age_s", 15.0)
     win_lbl = f"{int(win_s)}s" if float(win_s).is_integer() else f"{win_s:g}s"
     fig, ax = plt.subplots(figsize=(7.2, 4.2))
-    b1 = ax.bar(x - width / 2, vals_off, width=width, label="Without Wi-Fi (PRS+MAG)", color="#64748b")
-    b2 = ax.bar(x + width / 2, vals_on, width=width, label=f"With Wi-Fi (t_recv<=t_b, >={win_lbl})", color="#0284c7")
+
+    labeled_off = False
+    labeled_on = False
+    for i, (v_off, v_on) in enumerate(zip(raw_off, raw_on)):
+        for offset, val, color, lbl, is_on in (
+            (-width / 2, v_off, "#64748b", "Without Wi-Fi (PRS+MAG)", False),
+            (width / 2, v_on, "#0284c7", f"With Wi-Fi (t_recv<=t_b, <={win_lbl})", True),
+        ):
+            xi = x[i] + offset
+            if val is None or (isinstance(val, float) and not np.isfinite(val)):
+                ax.annotate(
+                    "N/A",
+                    (xi, 0.02),
+                    ha="center",
+                    va="bottom",
+                    fontsize=8.0,
+                    color="#64748b",
+                    style="italic",
+                )
+            else:
+                v_f = float(val)
+                use_lbl = lbl if ((not labeled_on) if is_on else (not labeled_off)) else None
+                if is_on:
+                    labeled_on = True
+                else:
+                    labeled_off = True
+                ax.bar([xi], [v_f], width=width, label=use_lbl, color=color)
+                ax.annotate(
+                    f"{v_f * 100.0:.1f}%",
+                    (xi, v_f),
+                    ha="center",
+                    va="bottom",
+                    fontsize=8.5,
+                    xytext=(0, 2),
+                    textcoords="offset points",
+                )
+
     for i, (_, _, tgt) in enumerate(metrics):
         ax.hlines(tgt, i - 0.42, i + 0.42, colors="#16a34a", linestyles="--", linewidth=1.4,
                   label="Prereg Target" if i == 0 else None)
-    for bars in (b1, b2):
-        for bar in bars:
-            h = bar.get_height()
-            ax.annotate(f"{h*100:.1f}%", (bar.get_x() + bar.get_width() / 2, h),
-                        ha="center", va="bottom", fontsize=8.5, xytext=(0, 2), textcoords="offset points")
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
     ax.set_ylim(0.0, 1.12)

@@ -440,4 +440,49 @@ def test_round7_zip_zlib_error_reid_session_ref_arrival_floor_spelling_and_true_
     assert res_none["unavailable_reason"] is not None
 
 
+def test_round8_lobby_chart_preserves_none_as_na_and_measured_zero_precision(tmp_path: Path, monkeypatch) -> None:
+    """Verify _plot_lobby_reid labels undefined (None) rates as N/A while keeping measured 0.0% precision."""
+    import matplotlib.axes
+    from analysis.report import _plot_lobby_reid
+
+    annotations: list[str] = []
+    bar_calls: list[float] = []
+    orig_annotate = matplotlib.axes.Axes.annotate
+    orig_bar = matplotlib.axes.Axes.bar
+
+    def _spy_annotate(self, text, *args, **kwargs):
+        annotations.append(str(text))
+        return orig_annotate(self, text, *args, **kwargs)
+
+    def _spy_bar(self, x, height, *args, **kwargs):
+        bar_calls.extend([float(h) for h in height])
+        return orig_bar(self, x, height, *args, **kwargs)
+
+    monkeypatch.setattr(matplotlib.axes.Axes, "annotate", _spy_annotate)
+    monkeypatch.setattr(matplotlib.axes.Axes, "bar", _spy_bar)
+
+    reid_zero_ride_fp = {
+        "primary_wifi_max_age_s": 15.0,
+        "with_wifi": {
+            "available": True,
+            "arrival_floor_accuracy": None,
+            "lobby_auto_precision": 0.0,
+            "lobby_auto_rate": None,
+        },
+        "without_wifi": {
+            "available": True,
+            "arrival_floor_accuracy": None,
+            "lobby_auto_precision": 0.0,
+            "lobby_auto_rate": None,
+        },
+    }
+    out_png = tmp_path / "lobby_na.png"
+    res = _plot_lobby_reid(reid_zero_ride_fp, out_png)
+    assert res == "lobby_na.png" and out_png.is_file()
+    assert annotations.count("N/A") == 4
+    assert annotations.count("0.0%") == 2
+    assert len(bar_calls) == 2 and all(h == 0.0 for h in bar_calls)
+
+
+
 
