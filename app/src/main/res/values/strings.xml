@@ -125,7 +125,7 @@
     <string name="geofence_fill_current">현재 위치로 채우기</string>
     <string name="geofence_enable">지오펜스 진입 시 자동 감지</string>
     <string name="bg_loc_title">백그라운드 위치 권한 안내</string>
-    <string name="bg_loc_msg">앱을 닫아 두어도 지정한 건물 근처에 들어가면 자동으로 감지를 시작하려면 위치 권한을 \"항상 허용\"으로 설정해야 합니다. 거절해도 건물 근처 알림(탭으로 시작)과 수동 시작은 그대로 쓸 수 있습니다.</string>
+    <string name="bg_loc_msg">지정한 건물 근처에 들어가면 지오펜스로 자동 감지를 시작하려면 위치 권한을 \"항상 허용\"으로 설정해야 합니다. 전경 위치 권한만 허용된 경우 지오펜스 모니터링은 대기 상태가 되며, 홈의 \"지금 감지 시작\" 버튼이나 빠른 설정 타일로 바로 감지를 시작할 수 있습니다.</string>
     <string name="bg_loc_open_settings">권한 설정 열기</string>
     <string name="bg_loc_later">나중에</string>
 

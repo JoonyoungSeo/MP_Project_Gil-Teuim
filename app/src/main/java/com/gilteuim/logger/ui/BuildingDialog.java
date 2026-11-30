@@ -63,55 +63,73 @@ public final class BuildingDialog {
 
         v.findViewById(R.id.dlg_btn_fill_loc).setOnClickListener(btn -> fillCurrentLocation(a, latEdit, lngEdit, gfSwitch));
 
-        AlertDialog.Builder b = new AlertDialog.Builder(a).setTitle(R.string.building_dialog_title).setView(v)
+        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(R.string.building_dialog_title).setView(v)
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.save, (d, w) -> {
-                    String n = String.valueOf(name.getText()).trim();
-                    if (n.isEmpty()) return;
-                    Double lat = parseDoubleOrNull(String.valueOf(latEdit.getText()));
-                    Double lng = parseDoubleOrNull(String.valueOf(lngEdit.getText()));
-                    Double radD = parseDoubleOrNull(String.valueOf(radEdit.getText()));
-                    float radius = (radD != null && radD >= 50.0) ? radD.floatValue() : GeofenceManager.DEFAULT_RADIUS_M;
-                    boolean gfOn = gfSwitch.isChecked() && lat != null && lng != null;
+                .setPositiveButton(R.string.save, null)
+                .create();
+        dialog.setOnShowListener(di -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn -> {
+            String n = String.valueOf(name.getText()).trim();
+            if (n.isEmpty()) {
+                name.setError("건물 이름을 입력하세요.");
+                return;
+            }
+            String latStr = String.valueOf(latEdit.getText()).trim();
+            String lngStr = String.valueOf(lngEdit.getText()).trim();
+            Double lat = parseDoubleOrNull(latStr);
+            Double lng = parseDoubleOrNull(lngStr);
+            boolean hasAnyCoord = !latStr.isEmpty() || !lngStr.isEmpty();
+            if (hasAnyCoord && !GeofenceManager.isValidCoordinates(lat, lng)) {
+                Toast.makeText(a, "좌표 범위가 올바르지 않습니다(위도 -90~90, 경도 -180~180).", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (gfSwitch.isChecked() && !GeofenceManager.isValidCoordinates(lat, lng)) {
+                Toast.makeText(a, "지오펜스를 켜려면 올바른 위도·경도를 먼저 입력하세요.", Toast.LENGTH_LONG).show();
+                return;
+            }
 
-                    long id;
-                    if (existing == null) {
-                        BuildingEntity e = new BuildingEntity();
-                        e.name = n;
-                        e.latitude = lat;
-                        e.longitude = lng;
-                        e.geofenceRadiusM = radius;
-                        e.geofenceEnabled = gfOn;
-                        id = dao.insertBuilding(e);
-                        e.id = id;
-                        e.code = com.gilteuim.logger.core.SplitRole.customCode(id);
-                        dao.updateBuilding(e);
-                    } else {
-                        existing.name = n;
-                        existing.latitude = lat;
-                        existing.longitude = lng;
-                        existing.geofenceRadiusM = radius;
-                        existing.geofenceEnabled = gfOn;
-                        dao.updateBuilding(existing);
-                        id = existing.id;
-                        dao.deleteFloors(id);
-                        dao.deleteLobbies(id);
-                    }
-                    for (String s : split(String.valueOf(floors.getText()))) {
-                        FloorEntity f = new FloorEntity(); f.buildingId = id; f.label = s; dao.insertFloor(f);
-                    }
-                    for (String s : split(String.valueOf(lobbies.getText()))) {
-                        LobbyEntity l = new LobbyEntity(); l.buildingId = id; l.floorLabel = ""; l.name = s; dao.insertLobby(l);
-                    }
-                    GeofenceManager.syncAll(a, (ok, msg) -> a.runOnUiThread(() -> {
-                        if (gfOn) Toast.makeText(a, msg, Toast.LENGTH_SHORT).show();
-                    }));
-                    if (gfOn && DeviceInfo.hasLocationPermission(a) && !DeviceInfo.hasBackgroundLocationPermission(a)) {
-                        showBackgroundLocationRationale(a);
-                    }
-                    onDone.run();
-                });
-        b.show();
+            Double radD = parseDoubleOrNull(String.valueOf(radEdit.getText()));
+            float radius = (radD != null && Double.isFinite(radD) && radD >= 50.0) ? radD.floatValue() : GeofenceManager.DEFAULT_RADIUS_M;
+            boolean gfOn = gfSwitch.isChecked() && GeofenceManager.isValidCoordinates(lat, lng);
+
+            long id;
+            if (existing == null) {
+                BuildingEntity e = new BuildingEntity();
+                e.name = n;
+                e.latitude = lat;
+                e.longitude = lng;
+                e.geofenceRadiusM = radius;
+                e.geofenceEnabled = gfOn;
+                id = dao.insertBuilding(e);
+                e.id = id;
+                e.code = com.gilteuim.logger.core.SplitRole.customCode(id);
+                dao.updateBuilding(e);
+            } else {
+                existing.name = n;
+                existing.latitude = lat;
+                existing.longitude = lng;
+                existing.geofenceRadiusM = radius;
+                existing.geofenceEnabled = gfOn;
+                dao.updateBuilding(existing);
+                id = existing.id;
+                dao.deleteFloors(id);
+                dao.deleteLobbies(id);
+            }
+            for (String s : split(String.valueOf(floors.getText()))) {
+                FloorEntity f = new FloorEntity(); f.buildingId = id; f.label = s; dao.insertFloor(f);
+            }
+            for (String s : split(String.valueOf(lobbies.getText()))) {
+                LobbyEntity l = new LobbyEntity(); l.buildingId = id; l.floorLabel = ""; l.name = s; dao.insertLobby(l);
+            }
+            GeofenceManager.syncAll(a, (ok, msg) -> a.runOnUiThread(() -> {
+                if (gfOn) Toast.makeText(a, msg, Toast.LENGTH_SHORT).show();
+            }));
+            dialog.dismiss();
+            if (gfOn && !GeofenceManager.hasGeofencePermissions(a)) {
+                showBackgroundLocationRationale(a);
+            }
+            onDone.run();
+        }));
+        dialog.show();
     }
 
     @SuppressLint("MissingPermission")

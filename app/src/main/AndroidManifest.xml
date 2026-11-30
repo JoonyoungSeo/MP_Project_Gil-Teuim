@@ -39,6 +39,7 @@
         <activity android:name=".ui.FacilitiesActivity" />
         <activity android:name=".ui.BuildingDetailActivity" />
         <activity android:name=".ui.RideConfirmActivity" android:launchMode="singleTop" />
+        <activity android:name=".ui.GeofencePromptActivity" android:exported="false" />
 
         <service
             android:name=".collect.CollectionService"

@@ -145,9 +145,16 @@ public final class RealTimeDetector {
     public void setBuildingContext(double hpaPerFloor, String initialFloor,
                                    List<String> floorLabels,
                                    List<LobbyReIdEngine.LobbyTemplate> lobbyTemplates) {
+        this.refFloorLabel = initialFloor == null ? "" : initialFloor.trim();
+        updateBuildingTemplates(hpaPerFloor, floorLabels, lobbyTemplates);
+    }
+
+    /** 세션 중 기준층(refFloorLabel)·기준기압은 유지한 채 기압 보정값·층 라벨·로비 지문만 갱신한다. */
+    public void updateBuildingTemplates(double hpaPerFloor,
+                                        List<String> floorLabels,
+                                        List<LobbyReIdEngine.LobbyTemplate> lobbyTemplates) {
         this.hpaPerFloor = (Double.isFinite(hpaPerFloor) && Math.abs(hpaPerFloor) >= 0.05)
                 ? hpaPerFloor : LobbyReIdEngine.DEFAULT_HPA_PER_FLOOR;
-        this.refFloorLabel = initialFloor == null ? "" : initialFloor.trim();
         this.knownFloorLabels.clear();
         if (floorLabels != null) {
             for (String fl : floorLabels) {

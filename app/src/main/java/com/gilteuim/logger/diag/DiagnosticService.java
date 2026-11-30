@@ -90,9 +90,12 @@ public class DiagnosticService extends Service {
     @Override public int onStartCommand(Intent in, int flags, int startId) {
         String a = in == null ? null : in.getAction();
         if (ACTION_CANCEL.equals(a)) { finish(true); return START_NOT_STICKY; }
-        if (ACTION_START.equals(a) && !DiagState.running && !AppState.collecting) {
+        if (ACTION_START.equals(a) && !DiagState.running && !AppState.collecting && !AppState.detecting) {
             begin(in);
         } else if (!DiagState.running) {
+            if (ACTION_START.equals(a) && AppState.detecting) {
+                DiagState.message = "실시간 감지 중에는 진단을 실행할 수 없습니다.";
+            }
             if (fgs) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
             stopSelf(startId);
         }

@@ -78,7 +78,7 @@ public class DetectionService extends Service {
     public static final String EXTRA_STOP_REASON = "stop_reason";
 
     static final String CHANNEL = "detect_fgs";
-    static final int NOTIF_ID = 1002;
+    static final int NOTIF_ID = 1004;
     private static final long WAKELOCK_TIMEOUT_MS = 120L * 60_000L;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -382,7 +382,7 @@ public class DetectionService extends Service {
             List<LobbyReIdEngine.LobbyTemplate> tmpls = FacilityManager.loadTemplates(dao, b.id);
             synchronized (detectorLock) {
                 if (detector != null) {
-                    detector.setBuildingContext(hpa, "", floorLabels, tmpls);
+                    detector.updateBuildingTemplates(hpa, floorLabels, tmpls);
                 }
             }
         });
@@ -429,11 +429,23 @@ public class DetectionService extends Service {
             }
             rawSession.wifiRows = wifi == null ? 0 : wifi.wifiRows;
             rawSession.scanRows = wifi == null ? 0 : wifi.scanRecords;
+            String terminalStatus = rawSession.status;
+            boolean eventsOk = true;
             try {
                 SessionFiles.writeEvents(rawFiles.dir, dao.events(rawSession.sessionId));
-            } catch (IOException ignored) { }
-            writeDetectSessionJson(rawSession.status, reason);
-            dao.updateSession(rawSession);
+            } catch (IOException e) {
+                eventsOk = false;
+                Log.w(TAG, "events.csv write failed during detection stop", e);
+            }
+            boolean jsonOk = writeDetectSessionJson(terminalStatus, reason);
+            if (!eventsOk || !jsonOk) {
+                // 필수 파일 저장 실패 시 완료 상태를 확정하지 않고 recording 으로 남겨 다음 실행 때 복구가 재시도되도록 한다.
+                rawSession.status = "recording";
+                dao.updateSession(rawSession);
+            } else {
+                rawSession.status = terminalStatus;
+                dao.updateSession(rawSession);
+            }
         }
         Log.i(TAG, String.format(Locale.US,
                 "Detection stopped: reason=%s wins=%d candidates=%d maxInfer=%.2fms",
@@ -513,8 +525,8 @@ public class DetectionService extends Service {
                 .addAction(0, getString(R.string.detect_stop), stopPi);
     }
 
-    private void writeDetectSessionJson(String status, @Nullable String stopReason) {
-        if (rawSession == null || rawFiles == null) return;
+    private boolean writeDetectSessionJson(String status, @Nullable String stopReason) {
+        if (rawSession == null || rawFiles == null) return false;
         try {
             Context c = getApplicationContext();
             JSONObject o = new JSONObject();
@@ -572,6 +584,10 @@ public class DetectionService extends Service {
                 w.write(o.toString(2));
             }
             Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (JSONException | IOException ignored) { }
+            return true;
+        } catch (JSONException | IOException e) {
+            Log.w(TAG, "session.json write failed", e);
+            return false;
+        }
     }
 }

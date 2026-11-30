@@ -485,9 +485,9 @@ public class CollectionService extends Service {
             if (AppState.collecting) return;
             AppDao dao = AppDatabase.get(c).dao();
             for (SessionEntity s : dao.recordingSessions()) {
-                // 백그라운드 복구 중 새 수집·감지 세션이 시작됐을 수 있으므로 살아 있는 세션은 건드리지 않는다
+                // 백그라운드 복구 중 새 수집·감지 세션이 시작됐을 수 있으므로 살아 있는 세션은 건드리지 않는다(시작 직후 구간 포함)
                 if (AppState.collecting || s.sessionId.equals(AppState.sessionId)
-                        || (AppState.detecting && s.sessionId.equals(AppState.detectSessionId))) continue;
+                        || s.sessionId.equals(AppState.detectSessionId)) continue;
                 File dir = new File(s.folderPath);
                 if (!dir.isDirectory()) { // 폴더가 사라진 세션: 복구할 것이 없으므로 aborted 로 확정(삭제 가능하게)
                     s.status = "aborted";

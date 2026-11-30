@@ -14,7 +14,7 @@ import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.DeviceInfo;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.data.RideCandidateEntity;
-import com.gilteuim.logger.ui.HomeActivity;
+import com.gilteuim.logger.ui.GeofencePromptActivity;
 import com.gilteuim.logger.ui.RideConfirmActivity;
 
 import java.util.Locale;
@@ -114,8 +114,8 @@ public final class RideNotifier {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        Intent open = new Intent(ctx, HomeActivity.class)
-                .putExtra(HomeActivity.EXTRA_PROMPT_DETECT_BUILDING_ID, b.id)
+        Intent open = new Intent(ctx, GeofencePromptActivity.class)
+                .putExtra(GeofencePromptActivity.EXTRA_BUILDING_ID, b.id)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int notifId = 40_000 + (int) (Math.abs(b.id) % 5_000);
         PendingIntent pi = PendingIntent.getActivity(

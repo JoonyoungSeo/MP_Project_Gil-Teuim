@@ -88,10 +88,16 @@ public class BuildingDetailActivity extends BaseActivity {
         int esCount = dao.countFacilities(buildingId, "escalator");
         countsView.setText(getString(R.string.facility_counts_fmt, evCount, esCount));
 
-        if (building.geofenceEnabled && building.latitude != null && building.longitude != null) {
+        boolean validCoords = com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(building.latitude, building.longitude);
+        boolean gfPerm = com.gilteuim.logger.geofence.GeofenceManager.hasGeofencePermissions(this);
+        if (building.geofenceEnabled && validCoords && gfPerm) {
             geofenceView.setText(String.format(Locale.US,
                     "지오펜스 활성 · 반경 %.0fm (%.5f, %.5f) · 기압보정 %.2f hPa/층",
                     building.geofenceRadiusM, building.latitude, building.longitude, building.hpaPerFloor));
+        } else if (building.geofenceEnabled && validCoords) {
+            geofenceView.setText(String.format(Locale.US,
+                    "지오펜스 대기 (백그라운드 위치 '항상 허용' 필요 · 수동 감지 가능) · 기압보정 %.2f hPa/층",
+                    building.hpaPerFloor));
         } else {
             geofenceView.setText(String.format(Locale.US,
                     "지오펜스 꺼짐 · 기압보정 %.2f hPa/층", building.hpaPerFloor));
@@ -122,17 +128,22 @@ public class BuildingDetailActivity extends BaseActivity {
             ((TextView) card.findViewById(R.id.cand_detail)).setText(RideNotifier.buildSummaryText(this, c));
 
             card.findViewById(R.id.btn_cand_yes).setOnClickListener(v -> {
-                FacilityManager.confirmCandidate(this, c.id, c.predictedKind, c.fromFloor, c.toFloor, c.lobbyName, null);
+                FacilityEntity fac = FacilityManager.confirmCandidate(this, c.id, c.predictedKind, c.fromFloor, c.toFloor, c.lobbyName, null);
                 RideNotifier.cancel(this, c.notificationId);
-                refreshDetectorIfRunning();
+                if (fac == null) {
+                    Toast.makeText(this, "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
+                } else {
+                    refreshDetectorIfRunning();
+                }
                 reload();
             });
             card.findViewById(R.id.btn_cand_edit).setOnClickListener(v ->
                     startActivity(new Intent(this, RideConfirmActivity.class)
                             .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, c.id)));
             card.findViewById(R.id.btn_cand_no).setOnClickListener(v -> {
-                FacilityManager.rejectCandidate(this, c.id);
+                boolean ok = FacilityManager.rejectCandidate(this, c.id);
                 RideNotifier.cancel(this, c.notificationId);
+                if (!ok) Toast.makeText(this, "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
                 reload();
             });
             pendingContainer.addView(card);

@@ -59,8 +59,8 @@ public class SettingsActivity extends BaseActivity {
         ((TextView) findViewById(R.id.battery_state)).setText("현재 절전 예외: "
                 + (DeviceInfo.ignoringBatteryOptimizations(this) ? "예(제한 없음)" : "아니오"));
         ((TextView) findViewById(R.id.bg_loc_state)).setText("현재 상태: "
-                + (DeviceInfo.hasBackgroundLocationPermission(this)
-                ? "항상 허용됨 (지오펜스 진입 시 자동 시작)"
-                : "미허용 (지오펜스 진입 시 알림으로 시작 제안)"));
+                + (com.gilteuim.logger.geofence.GeofenceManager.hasGeofencePermissions(this)
+                ? "항상 허용됨 (지오펜스 진입 시 자동 감지 활성)"
+                : "미허용 (지오펜스 대기 — 홈의 '지금 감지 시작' 또는 빠른 설정 타일로 수동 시작 가능)"));
     }
 }

@@ -98,10 +98,14 @@ public class FacilitiesActivity extends BaseActivity {
             } else {
                 h.pending.setVisibility(View.GONE);
             }
-            if (b.geofenceEnabled && b.latitude != null && b.longitude != null) {
+            boolean validCoords = com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(b.latitude, b.longitude);
+            boolean gfPerm = com.gilteuim.logger.geofence.GeofenceManager.hasGeofencePermissions(FacilitiesActivity.this);
+            if (b.geofenceEnabled && validCoords && gfPerm) {
                 h.geofence.setText(String.format(Locale.US, "지오펜스 활성 · 반경 %.0fm (%.4f, %.4f)",
                         b.geofenceRadiusM, b.latitude, b.longitude));
-            } else if (b.latitude != null && b.longitude != null) {
+            } else if (b.geofenceEnabled && validCoords) {
+                h.geofence.setText("지오펜스 대기 (백그라운드 위치 '항상 허용' 필요 · 수동 감지 가능)");
+            } else if (validCoords) {
                 h.geofence.setText("위치 등록됨 · 지오펜스 꺼짐");
             } else {
                 h.geofence.setText("지오펜스 미등록");

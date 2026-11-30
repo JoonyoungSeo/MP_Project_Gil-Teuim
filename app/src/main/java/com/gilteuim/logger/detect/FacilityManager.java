@@ -18,7 +18,6 @@ import com.gilteuim.logger.detect.engine.LobbyReIdEngine;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,127 +32,159 @@ import java.util.UUID;
 public final class FacilityManager {
     private FacilityManager() {}
 
+    /**
+     * 아직 미확정(pending)인 탑승 후보만 단일 Room 트랜잭션으로 원자적으로 확정한다.
+     * 이미 알림이나 다른 화면에서 처리된 후보라면 null 을 반환하고 기존 기록을 덮어쓰지 않는다.
+     */
     public static synchronized FacilityEntity confirmCandidate(
             Context ctx, long candidateId, String finalKind,
             String fromFloor, String toFloor, String lobbyName, String customFacilityName) {
-        AppDao dao = AppDatabase.get(ctx).dao();
-        RideCandidateEntity cand = dao.candidate(candidateId);
-        if (cand == null) return null;
         if (!"elevator".equals(finalKind) && !"escalator".equals(finalKind)) return null;
+        AppDatabase db = AppDatabase.get(ctx);
+        AppDao dao = db.dao();
+        final String[] sessionToRewrite = new String[1];
 
-        String floor = clean(fromFloor != null ? fromFloor : cand.fromFloor);
-        String toFl = clean(toFloor != null ? toFloor : cand.toFloor);
-        String lobby = clean(lobbyName != null ? lobbyName : cand.lobbyName);
-        if (lobby.isEmpty()) {
-            lobby = floor.isEmpty() ? "미지정 승강장" : (floor + "층 승강장");
-        }
+        FacilityEntity result = db.runInTransaction(() -> {
+            RideCandidateEntity cand = dao.candidate(candidateId);
+            if (cand == null || !"pending".equals(cand.status)) return null;
 
-        boolean wasAlreadyConfirmed = "confirmed".equals(cand.status);
-        long now = System.currentTimeMillis();
-
-        // 기존 시설 매칭: matchedFacilityId(같은 건물·수단) → 동일 (건물, 수단, 로비, 층) 순
-        FacilityEntity fac = null;
-        if (cand.matchedFacilityId > 0) {
-            FacilityEntity f = dao.facility(cand.matchedFacilityId);
-            if (f != null && f.buildingId == cand.buildingId && finalKind.equals(f.kind)) {
-                fac = f;
+            String floor = clean(fromFloor != null ? fromFloor : cand.fromFloor);
+            String toFl = clean(toFloor != null ? toFloor : cand.toFloor);
+            String lobby = clean(lobbyName != null ? lobbyName : cand.lobbyName);
+            if (lobby.isEmpty()) {
+                lobby = floor.isEmpty() ? "미지정 승강장" : (floor + "층 승강장");
             }
-        }
-        if (fac == null) {
-            for (FacilityEntity f : dao.facilitiesForBuilding(cand.buildingId)) {
-                if (finalKind.equals(f.kind) && eqIgnoreCase(f.lobbyName, lobby)
-                        && (floor.isEmpty() || f.floorLabel.isEmpty() || eqIgnoreCase(f.floorLabel, floor))) {
+
+            long now = System.currentTimeMillis();
+            long rideWallMs = cand.detectedWallMs > 0 ? cand.detectedWallMs : now;
+
+            // 기존 시설 매칭: 예측 시설은 수정된 수단·로비·층과 호환될 때만 재사용하고,
+            // 사용자가 다른 로비/층으로 수정했으면 수정된 위치에 맞는 시설을 찾거나 새로 만든다.
+            FacilityEntity fac = null;
+            if (cand.matchedFacilityId > 0) {
+                FacilityEntity f = dao.facility(cand.matchedFacilityId);
+                if (isCompatibleFacility(f, cand.buildingId, finalKind, floor, lobby)) {
                     fac = f;
-                    break;
                 }
             }
-        }
-
-        if (fac == null) {
-            fac = new FacilityEntity();
-            fac.buildingId = cand.buildingId;
-            fac.kind = finalKind;
-            fac.floorLabel = floor;
-            fac.lobbyName = lobby;
-            fac.name = !clean(customFacilityName).isEmpty()
-                    ? clean(customFacilityName)
-                    : defaultFacilityName(lobby, floor, finalKind);
-            fac.floorsServedCsv = mergeFloorsCsv("", floor, toFl);
-            fac.confirmCount = 1;
-            fac.createdWallMs = now;
-            fac.lastUsedWallMs = Math.max(cand.detectedWallMs, now);
-            fac.id = dao.insertFacility(fac);
-        } else {
-            if (!wasAlreadyConfirmed) fac.confirmCount++;
-            if (!clean(customFacilityName).isEmpty()) fac.name = clean(customFacilityName);
-            if (fac.floorLabel.isEmpty() && !floor.isEmpty()) fac.floorLabel = floor;
-            if (fac.lobbyName.isEmpty() && !lobby.isEmpty()) fac.lobbyName = lobby;
-            fac.floorsServedCsv = mergeFloorsCsv(fac.floorsServedCsv, floor, toFl);
-            fac.lastUsedWallMs = Math.max(fac.lastUsedWallMs, Math.max(cand.detectedWallMs, now));
-            dao.updateFacility(fac);
-        }
-
-        // 건물 사전에 새 층/로비가 있으면 보강
-        ensureFloorAndLobby(dao, cand.buildingId, floor, toFl, lobby);
-
-        // 건물별 기압/층 기울기 보정(명확히 다른 두 층 + 유효 ΔP 인 경우)
-        Integer fFromIdx = LobbyReIdEngine.parseFloorNumber(floor);
-        Integer fToIdx = LobbyReIdEngine.parseFloorNumber(toFl);
-        Double deltaP = finiteOrNull(cand.deltaPressureHpa);
-        if (fFromIdx != null && fToIdx != null && !fFromIdx.equals(fToIdx) && deltaP != null) {
-            double obsRate = deltaP / (double) (fToIdx - fFromIdx);
-            if (obsRate <= -0.15 && obsRate >= -0.90) {
-                BuildingEntity b = dao.building(cand.buildingId);
-                if (b != null) {
-                    b.hpaPerFloor = 0.75 * b.hpaPerFloor + 0.25 * obsRate;
-                    dao.updateBuilding(b);
+            if (fac == null) {
+                for (FacilityEntity f : dao.facilitiesForBuilding(cand.buildingId)) {
+                    if (isCompatibleFacility(f, cand.buildingId, finalKind, floor, lobby)) {
+                        fac = f;
+                        break;
+                    }
                 }
             }
-        }
 
-        // 로비 지문 저장(신규 확인 시; 결측 측정값은 NULL 로 명시 저장)
-        Double magMed = finiteOrNull(cand.magMedian);
-        Double magIqr = finiteOrNull(cand.magIqr);
-        boolean hasMag = magMed != null && magIqr != null;
-        if (!wasAlreadyConfirmed && (!clean(cand.apIdsCsv).isEmpty() || hasMag)) {
-            LobbyFingerprintEntity fp = new LobbyFingerprintEntity();
-            fp.buildingId = cand.buildingId;
-            fp.facilityId = fac.id;
-            fp.floorLabel = floor;
-            fp.lobbyName = lobby;
-            fp.apIdsCsv = clean(cand.apIdsCsv);
-            fp.magMedian = hasMag ? magMed : null;
-            fp.magIqr = hasMag ? magIqr : null;
-            fp.createdWallMs = now;
-            dao.insertFingerprint(fp);
-        }
+            if (fac == null) {
+                fac = new FacilityEntity();
+                fac.buildingId = cand.buildingId;
+                fac.kind = finalKind;
+                fac.floorLabel = floor;
+                fac.lobbyName = lobby;
+                fac.name = !clean(customFacilityName).isEmpty()
+                        ? clean(customFacilityName)
+                        : defaultFacilityName(lobby, floor, finalKind);
+                fac.floorsServedCsv = mergeFloorsCsv("", floor, toFl);
+                fac.confirmCount = 1;
+                fac.createdWallMs = now;
+                fac.lastUsedWallMs = rideWallMs;
+                fac.id = dao.insertFacility(fac);
+            } else {
+                fac.confirmCount++;
+                if (!clean(customFacilityName).isEmpty()) fac.name = clean(customFacilityName);
+                if (fac.floorLabel.isEmpty() && !floor.isEmpty()) fac.floorLabel = floor;
+                if (fac.lobbyName.isEmpty() && !lobby.isEmpty()) fac.lobbyName = lobby;
+                fac.floorsServedCsv = mergeFloorsCsv(fac.floorsServedCsv, floor, toFl);
+                fac.lastUsedWallMs = Math.max(fac.lastUsedWallMs, rideWallMs);
+                dao.updateFacility(fac);
+            }
 
-        cand.status = "confirmed";
-        cand.confirmedKind = finalKind;
-        cand.fromFloor = floor;
-        cand.toFloor = toFl;
-        cand.lobbyName = lobby;
-        cand.isNewLobby = false;
-        cand.matchedFacilityId = fac.id;
-        if (fFromIdx != null && fToIdx != null) {
-            cand.deltaFloors = fToIdx - fFromIdx;
-            cand.direction = cand.deltaFloors > 0 ? "up" : (cand.deltaFloors < 0 ? "down" : "");
-        }
+            ensureFloorAndLobby(dao, cand.buildingId, floor, toFl, lobby);
 
-        // 감지 모드 원자료 보존이 켜져 있으면 events.csv 에 source=notification 으로 기록
-        syncNotificationEvent(dao, cand, finalKind);
-        dao.updateCandidate(cand);
-        return fac;
+            Integer fFromIdx = LobbyReIdEngine.parseFloorNumber(floor);
+            Integer fToIdx = LobbyReIdEngine.parseFloorNumber(toFl);
+            Double deltaP = finiteOrNull(cand.deltaPressureHpa);
+            if (fFromIdx != null && fToIdx != null && !fFromIdx.equals(fToIdx) && deltaP != null) {
+                double obsRate = deltaP / (double) (fToIdx - fFromIdx);
+                if (obsRate <= -0.15 && obsRate >= -0.90) {
+                    BuildingEntity b = dao.building(cand.buildingId);
+                    if (b != null) {
+                        b.hpaPerFloor = 0.75 * b.hpaPerFloor + 0.25 * obsRate;
+                        dao.updateBuilding(b);
+                    }
+                }
+            }
+
+            Double magMed = finiteOrNull(cand.magMedian);
+            Double magIqr = finiteOrNull(cand.magIqr);
+            boolean hasMag = magMed != null && magIqr != null;
+            if (!clean(cand.apIdsCsv).isEmpty() || hasMag) {
+                LobbyFingerprintEntity fp = new LobbyFingerprintEntity();
+                fp.buildingId = cand.buildingId;
+                fp.facilityId = fac.id;
+                fp.floorLabel = floor;
+                fp.lobbyName = lobby;
+                fp.apIdsCsv = clean(cand.apIdsCsv);
+                fp.magMedian = hasMag ? magMed : null;
+                fp.magIqr = hasMag ? magIqr : null;
+                fp.createdWallMs = now;
+                dao.insertFingerprint(fp);
+            }
+
+            cand.status = "confirmed";
+            cand.confirmedKind = finalKind;
+            cand.fromFloor = floor;
+            cand.toFloor = toFl;
+            cand.lobbyName = lobby;
+            cand.isNewLobby = false;
+            cand.matchedFacilityId = fac.id;
+            if (fFromIdx != null && fToIdx != null) {
+                cand.deltaFloors = fToIdx - fFromIdx;
+                cand.direction = cand.deltaFloors > 0 ? "up" : (cand.deltaFloors < 0 ? "down" : "");
+            }
+
+            sessionToRewrite[0] = recordNotificationEventInTx(dao, cand, finalKind);
+            dao.updateCandidate(cand);
+            return fac;
+        });
+
+        if (sessionToRewrite[0] != null) {
+            rewriteSessionEventsFile(dao, sessionToRewrite[0]);
+        }
+        return result;
     }
 
-    public static synchronized void rejectCandidate(Context ctx, long candidateId) {
-        AppDao dao = AppDatabase.get(ctx).dao();
-        RideCandidateEntity cand = dao.candidate(candidateId);
-        if (cand == null) return;
-        cand.status = "rejected";
-        cand.confirmedKind = "rejected";
-        syncNotificationEvent(dao, cand, "ordinary");
-        dao.updateCandidate(cand);
+    /** 아직 미확정(pending)인 후보만 단일 Room 트랜잭션으로 거절 처리한다. 이미 처리됐으면 false 반환. */
+    public static synchronized boolean rejectCandidate(Context ctx, long candidateId) {
+        AppDatabase db = AppDatabase.get(ctx);
+        AppDao dao = db.dao();
+        final String[] sessionToRewrite = new String[1];
+
+        boolean changed = db.runInTransaction(() -> {
+            RideCandidateEntity cand = dao.candidate(candidateId);
+            if (cand == null || !"pending".equals(cand.status)) return false;
+            cand.status = "rejected";
+            cand.confirmedKind = "rejected";
+            sessionToRewrite[0] = recordNotificationEventInTx(dao, cand, "ordinary");
+            dao.updateCandidate(cand);
+            return true;
+        });
+
+        if (changed && sessionToRewrite[0] != null) {
+            rewriteSessionEventsFile(dao, sessionToRewrite[0]);
+        }
+        return changed;
+    }
+
+    /** 기존 시설이 확정된 (건물, 수단, 층, 로비)와 호환되는지 확인한다. */
+    public static boolean isCompatibleFacility(FacilityEntity f, long buildingId, String kind,
+                                               String floor, String lobby) {
+        if (f == null || f.buildingId != buildingId || !eqIgnoreCase(f.kind, kind)) return false;
+        if (!eqIgnoreCase(f.lobbyName, lobby)) return false;
+        String cf = clean(floor);
+        String ff = clean(f.floorLabel);
+        return cf.isEmpty() || ff.isEmpty() || eqIgnoreCase(ff, cf);
     }
 
     /** 시설 이름·층·로비 변경. */
@@ -215,11 +246,11 @@ public final class FacilityManager {
         return new ArrayList<>(byKey.values());
     }
 
-    /** 알림 응답을 감지 세션의 Room EventEntity + events.csv 에 source="notification" 으로 기록한다. */
-    private static void syncNotificationEvent(AppDao dao, RideCandidateEntity cand, String eventKind) {
-        if (cand.sessionId == null || cand.sessionId.isEmpty()) return;
+    /** 알림 응답을 감지 세션의 Room EventEntity(source="notification")로 트랜잭션 안에서 기록한다. */
+    private static String recordNotificationEventInTx(AppDao dao, RideCandidateEntity cand, String eventKind) {
+        if (cand.sessionId == null || cand.sessionId.isEmpty()) return null;
         SessionEntity s = dao.session(cand.sessionId);
-        if (s == null) return;
+        if (s == null) return null;
 
         int nextRev = 1;
         if (cand.eventId != null && !cand.eventId.isEmpty()) {
@@ -234,7 +265,6 @@ public final class FacilityManager {
         ev.sessionId = cand.sessionId;
         ev.revision = nextRev;
         ev.kind = eventKind;
-        // 이벤트 시각이 세션 범위 안에 들도록 클램프(validate_session.py 호환)
         long tStart = Math.max(cand.tStartNs, s.startElapsedNs);
         long tEnd = Math.max(cand.tEndNs, tStart);
         if (s.endElapsedNs > 0) {
@@ -252,14 +282,17 @@ public final class FacilityManager {
         ev.source = "notification";
         ev.uncertaintyMs = 2000;
         dao.insertEvent(ev);
+        return cand.sessionId;
+    }
 
-        if (s.folderPath != null && !s.folderPath.isEmpty()) {
-            File dir = new File(s.folderPath);
-            if (dir.isDirectory()) {
-                try {
-                    SessionFiles.writeEvents(dir, dao.events(cand.sessionId));
-                } catch (IOException ignored) { }
-            }
+    private static void rewriteSessionEventsFile(AppDao dao, String sessionId) {
+        SessionEntity s = dao.session(sessionId);
+        if (s == null || s.folderPath == null || s.folderPath.isEmpty()) return;
+        File dir = new File(s.folderPath);
+        if (dir.isDirectory()) {
+            try {
+                SessionFiles.writeEvents(dir, dao.events(sessionId));
+            } catch (IOException ignored) { }
         }
     }
 

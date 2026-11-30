@@ -110,21 +110,25 @@ public class RideConfirmActivity extends BaseActivity {
         String lobby = String.valueOf(lobbyView.getText()).trim();
         String facName = String.valueOf(facNameView.getText()).trim();
 
-        FacilityManager.confirmCandidate(this, cand.id, kind, fromF, toF, lobby, facName);
+        com.gilteuim.logger.data.FacilityEntity fac = FacilityManager.confirmCandidate(this, cand.id, kind, fromF, toF, lobby, facName);
         RideNotifier.cancel(this, cand.notificationId);
-        if (AppState.detecting && AppState.detectBuildingId == cand.buildingId) {
-            startService(new Intent(this, DetectionService.class)
-                    .setAction(DetectionService.ACTION_REFRESH_TEMPLATES));
+        if (fac != null) {
+            if (AppState.detecting && AppState.detectBuildingId == cand.buildingId) {
+                startService(new Intent(this, DetectionService.class)
+                        .setAction(DetectionService.ACTION_REFRESH_TEMPLATES));
+            }
+            Toast.makeText(this, "시설 기록에 저장되었습니다.", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
         }
-        Toast.makeText(this, "시설 기록에 저장되었습니다.", Toast.LENGTH_SHORT).show();
         finish();
     }
 
     private void onReject() {
         if (cand == null) return;
-        FacilityManager.rejectCandidate(this, cand.id);
+        boolean ok = FacilityManager.rejectCandidate(this, cand.id);
         RideNotifier.cancel(this, cand.notificationId);
-        Toast.makeText(this, "탑승 아님으로 기록했습니다.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, ok ? "탑승 아님으로 기록했습니다." : "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
         finish();
     }
 }

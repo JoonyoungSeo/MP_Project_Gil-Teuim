@@ -411,6 +411,74 @@ public class DetectionEngineParityTest {
         assertNull(com.gilteuim.logger.detect.FacilityManager.finiteOrNull(Double.POSITIVE_INFINITY));
         assertNull(com.gilteuim.logger.detect.FacilityManager.finiteOrNull((Double) null));
         assertEquals(Double.valueOf(-0.84), com.gilteuim.logger.detect.FacilityManager.finiteOrNull(-0.84));
+
+        // 지오펜스 좌표 범위 검증
+        assertTrue(com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(37.4500, 126.6535));
+        assertFalse(com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(91.0, 126.6535));
+        assertFalse(com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(37.45, 181.0));
+        assertFalse(com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(Double.NaN, 126.65));
+        assertFalse(com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(null, 126.65));
+
+        // 수정된 로비/층이 기존 예측 시설과 다르면 다른 시설로 분리되어야 함
+        com.gilteuim.logger.data.FacilityEntity east = new com.gilteuim.logger.data.FacilityEntity();
+        east.buildingId = 1L; east.kind = "elevator"; east.floorLabel = "1"; east.lobbyName = "동문";
+        assertTrue(com.gilteuim.logger.detect.FacilityManager.isCompatibleFacility(east, 1L, "elevator", "1", "동문"));
+        assertFalse(com.gilteuim.logger.detect.FacilityManager.isCompatibleFacility(east, 1L, "elevator", "1", "서문"));
+        assertFalse(com.gilteuim.logger.detect.FacilityManager.isCompatibleFacility(east, 1L, "elevator", "2", "동문"));
+        assertFalse(com.gilteuim.logger.detect.FacilityManager.isCompatibleFacility(east, 1L, "escalator", "1", "동문"));
+    }
+
+    /** 10. 템플릿 갱신(updateBuildingTemplates) 시 기존 기준층(refFloorLabel)이 초기화되지 않음을 검증. */
+    @Test public void updateBuildingTemplatesPreservesFloorReference() throws Exception {
+        ModelSpec model = ModelSpec.fromJson(readAssetModel());
+        RealTimeDetector det = new RealTimeDetector(model);
+        det.setBuildingContext(-0.42, "1", Arrays.asList("B1", "1", "2", "3", "4", "5"), Collections.emptyList());
+
+        // 첫 탑승 확인 후 새 로비 지문을 반영해 템플릿만 갱신
+        LobbyReIdEngine.LobbyTemplate west = new LobbyReIdEngine.LobbyTemplate(202L, "1", "서문");
+        west.apSets.add(new HashSet<>(Arrays.asList("ap_w1", "ap_w2")));
+        west.magMeds.add(45.0); west.magIqrs.add(1.0);
+        det.updateBuildingTemplates(-0.42, Arrays.asList("B1", "1", "2", "3", "4", "5"), Collections.singletonList(west));
+
+        long t0 = 80_000_000_000L;
+        List<RealTimeDetector.RideCandidate> found = new ArrayList<>();
+        for (int i = 0; i <= 3000; i++) {
+            double tSec = i * 0.01;
+            long t = t0 + i * 10_000_000L;
+            if (i == 800) {
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_w1", -50);
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_w2", -55);
+            }
+            double ax = 0, ay = 0, az = 9.80665, gx = 0, gz = 0, prs = 1013.0, magX = 45.0;
+            if (tSec >= 10.0 && tSec < 20.0) {
+                double u = tSec - 10.0;
+                if (u < 2.0) az += 1.25 * Math.sin(Math.PI * u / 2.0);
+                else if (u > 8.0) az -= 1.25 * Math.sin(Math.PI * (u - 8.0) / 2.0);
+                prs = 1013.0 - 1.68 * (u / 10.0);
+                magX = 45.0 + 12.0 * Math.sin(0.5 * u);
+            } else {
+                ax = 0.9 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                ay = 0.6 * Math.cos(2.0 * Math.PI * 1.0 * tSec);
+                az = 9.80665 + 1.8 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gx = 0.5 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gz = 0.4 * Math.cos(2.0 * Math.PI * 1.0 * tSec);
+                prs = tSec < 10.0 ? 1013.0 : 1011.32;
+            }
+            RealTimeDetector.WindowResult r = det.onSensorSample(RealTimeDetector.SENSOR_ACC, t, t + 1_000_000L, ax, ay, az, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GYR, t, t + 1_000_000L, gx, 0.0, gz, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_MAG, t, t + 1_000_000L, magX, 0.0, 0.0, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GRV, t, t + 1_000_000L, 0.0, 0.0, 0.0, 1.0);
+            if (i % 10 == 0) det.onSensorSample(RealTimeDetector.SENSOR_PRS, t, t + 1_000_000L, prs, 0, 0, 0);
+            if (r != null && r.finalizedCandidate != null) found.add(r.finalizedCandidate);
+        }
+        RealTimeDetector.RideCandidate tail = det.flush();
+        if (tail != null) found.add(tail);
+
+        assertFalse(found.isEmpty());
+        RealTimeDetector.RideCandidate rc = found.get(0);
+        assertEquals("1", rc.fromFloor);
+        assertEquals("서문", rc.lobbyName);
+        assertEquals(202L, rc.matchedFacilityId);
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {

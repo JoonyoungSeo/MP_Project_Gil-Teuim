@@ -37,7 +37,7 @@ import java.util.List;
 import java.util.Locale;
 
 public class HomeActivity extends BaseActivity {
-    public static final String EXTRA_PROMPT_DETECT_BUILDING_ID = "prompt_detect_building_id";
+    private static final String STATE_PENDING_DETECT_BLDG = "pending_detect_bldg";
 
     private AppDao dao;
     private List<BuildingEntity> buildings = new ArrayList<>();
@@ -47,7 +47,6 @@ public class HomeActivity extends BaseActivity {
     private TextView detectStatusText;
     private MaterialButton detectToggleBtn, facilitiesBtn;
     private BuildingEntity selected;
-    private boolean pendingDetectStart = false;
     private long pendingDetectBuildingId = -1L;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -58,15 +57,22 @@ public class HomeActivity extends BaseActivity {
         }
     };
 
-    private final ActivityResultLauncher<String[]> permLauncher =
+    // 수집 권한 요청과 감지 권한 요청을 별도 런처로 분리해 액티비티 재생성 시에도 교차 실행되지 않게 한다.
+    private final ActivityResultLauncher<String[]> collectPermLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> afterPermissions());
+    private final ActivityResultLauncher<String[]> detectPermLauncher =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> {
-                if (pendingDetectStart) {
-                    pendingDetectStart = false;
-                    launchDetectionNow(pendingDetectBuildingId);
-                } else {
-                    afterPermissions();
-                }
+                long bId = pendingDetectBuildingId > 0
+                        ? pendingDetectBuildingId
+                        : (selected != null ? selected.id : Prefs.sp(this).getLong(Prefs.K_LAST_BUILDING, -1L));
+                pendingDetectBuildingId = -1L;
+                if (bId > 0) launchDetectionNow(bId);
             });
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putLong(STATE_PENDING_DETECT_BLDG, pendingDetectBuildingId);
+    }
 
     private static final int[] SPLIT_IDS = {R.id.split_train, R.id.split_val, R.id.split_test_internal, R.id.split_test_external, R.id.split_dev};
     private static final int[] CARRY_IDS = {R.id.carry_hand_view, R.id.carry_hand_swing, R.id.carry_pocket, R.id.carry_bag};
@@ -74,6 +80,7 @@ public class HomeActivity extends BaseActivity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (b != null) pendingDetectBuildingId = b.getLong(STATE_PENDING_DETECT_BLDG, -1L);
         setContentView(R.layout.activity_home);
         setSupportActionBar(findViewById(R.id.toolbar));
         dao = AppDatabase.get(this).dao();
@@ -104,25 +111,6 @@ public class HomeActivity extends BaseActivity {
         findViewById(R.id.btn_diag).setOnClickListener(v -> startActivity(new Intent(this, DiagnosticsActivity.class)));
         findViewById(R.id.btn_settings).setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
         banner.setOnClickListener(v -> startActivity(new Intent(this, CollectActivity.class)));
-
-        handleGeofencePromptIntent(getIntent());
-    }
-
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleGeofencePromptIntent(intent);
-    }
-
-    private void handleGeofencePromptIntent(Intent intent) {
-        if (intent == null) return;
-        long promptBldgId = intent.getLongExtra(EXTRA_PROMPT_DETECT_BUILDING_ID, -1L);
-        if (promptBldgId > 0) {
-            intent.removeExtra(EXTRA_PROMPT_DETECT_BUILDING_ID);
-            if (!AppState.detecting && !AppState.collecting) {
-                requestStartDetection(promptBldgId);
-            }
-        }
     }
 
     @Override protected void onResume() {
@@ -132,9 +120,8 @@ public class HomeActivity extends BaseActivity {
         updateDetectCard();
         uiHandler.removeCallbacks(detectUiTicker);
         if (AppState.detecting) uiHandler.postDelayed(detectUiTicker, 1000);
-        if (DeviceInfo.hasLocationPermission(this)) {
-            GeofenceManager.syncAll(this, null);
-        }
+        // 건물·권한 구성이 바뀐 경우에만 지오펜스 동기화(일반 onResume 에서는 기존 등록을 유지)
+        GeofenceManager.syncIfChanged(this, null);
     }
 
     @Override protected void onPause() {
@@ -204,9 +191,8 @@ public class HomeActivity extends BaseActivity {
         if (need.isEmpty()) {
             launchDetectionNow(buildingId);
         } else {
-            pendingDetectStart = true;
             pendingDetectBuildingId = buildingId;
-            permLauncher.launch(need.toArray(new String[0]));
+            detectPermLauncher.launch(need.toArray(new String[0]));
         }
     }
 
@@ -264,8 +250,7 @@ public class HomeActivity extends BaseActivity {
                 Manifest.permission.POST_NOTIFICATIONS}) {
             if (!DeviceInfo.has(this, p)) need.add(p);
         }
-        pendingDetectStart = false;
-        if (need.isEmpty()) afterPermissions(); else permLauncher.launch(need.toArray(new String[0]));
+        if (need.isEmpty()) afterPermissions(); else collectPermLauncher.launch(need.toArray(new String[0]));
     }
 
     private void afterPermissions() {
