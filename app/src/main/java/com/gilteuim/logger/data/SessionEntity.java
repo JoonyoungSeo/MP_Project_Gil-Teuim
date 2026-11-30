@@ -10,6 +10,8 @@ public class SessionEntity {
     @PrimaryKey @NonNull public String sessionId = "";
     public long buildingId;
     public String buildingName;
+    public String buildingCode;
+    public String splitRole;
     public String startFloor;
     public String startLobby;
     public String carry;

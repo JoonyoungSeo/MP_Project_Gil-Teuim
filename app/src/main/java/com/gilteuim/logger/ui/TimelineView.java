@@ -124,6 +124,7 @@ public class TimelineView extends View {
         switch (k) {
             case "elevator": return 0xFF1E88E5;
             case "escalator": return 0xFF43A047;
+            case "moving_walk": return 0xFF00ACC1;
             case "stairs": return 0xFFF4511E;
             case "wait": return 0xFF8E24AA;
             case "pass": return 0xFFFDD835;

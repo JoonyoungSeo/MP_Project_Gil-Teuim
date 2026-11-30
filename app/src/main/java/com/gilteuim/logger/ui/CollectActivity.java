@@ -16,9 +16,9 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.ChipGroup;
 
 public class CollectActivity extends BaseActivity {
-    private static final int[] KIND_IDS = {R.id.kind_elevator, R.id.kind_escalator, R.id.kind_stairs,
+    private static final int[] KIND_IDS = {R.id.kind_elevator, R.id.kind_escalator, R.id.kind_moving_walk, R.id.kind_stairs,
             R.id.kind_wait, R.id.kind_pass, R.id.kind_ordinary};
-    private static final String[] KINDS = {"elevator", "escalator", "stairs", "wait", "pass", "ordinary"};
+    private static final String[] KINDS = {"elevator", "escalator", "moving_walk", "stairs", "wait", "pass", "ordinary"};
     private final Handler h = new Handler(Looper.getMainLooper());
     private TextView timer, stats, marking, reduced;
     private ChipGroup kindGroup;

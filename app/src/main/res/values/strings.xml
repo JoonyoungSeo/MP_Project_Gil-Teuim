@@ -41,7 +41,9 @@
     <string name="elapsed">경과</string>
     <string name="kind_elevator">엘리베이터</string>
     <string name="kind_escalator">에스컬레이터</string>
+    <string name="kind_moving_walk">무빙워크(경사형)</string>
     <string name="kind_stairs">계단</string>
+    <string name="split_role">데이터 분할(split_role)</string>
     <string name="kind_wait">대기</string>
     <string name="kind_pass">통과</string>
     <string name="kind_ordinary">일반</string>

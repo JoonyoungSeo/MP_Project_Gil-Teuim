@@ -12,6 +12,7 @@ public interface AppDao {
     @Insert long insertBuilding(BuildingEntity b);
     @Update void updateBuilding(BuildingEntity b);
     @Query("SELECT * FROM building ORDER BY name") List<BuildingEntity> buildings();
+    @Query("SELECT * FROM building WHERE code=:c LIMIT 1") BuildingEntity buildingByCode(String c);
     @Query("SELECT * FROM building WHERE id=:id") BuildingEntity building(long id);
     @Query("DELETE FROM building WHERE id=:id") void deleteBuilding(long id);
 

@@ -91,6 +91,16 @@ public class CoreTest {
         assertEquals("1:23.4", TimeConv.formatSeconds(83.4));
     }
 
+    @Test public void splitRoleDefaults() {
+        assertEquals("train", com.gilteuim.logger.core.SplitRole.defaultFor("inha_60th"));
+        assertEquals("train", com.gilteuim.logger.core.SplitRole.defaultFor("inha_univ_stn"));
+        assertEquals("test_external", com.gilteuim.logger.core.SplitRole.defaultFor("ganseok_stn"));
+        assertEquals("train", com.gilteuim.logger.core.SplitRole.defaultFor("custom_7"));
+        assertTrue(com.gilteuim.logger.core.SplitRole.isValid("val"));
+        assertFalse(com.gilteuim.logger.core.SplitRole.isValid("x"));
+        assertEquals("custom_7", com.gilteuim.logger.core.SplitRole.customCode(7));
+    }
+
     @Test public void oneUi() {
         assertEquals("5.1", OneUiVersion.fromSemPlatformInt(130100));
         assertEquals("8.5", OneUiVersion.fromSemPlatformInt(160500));

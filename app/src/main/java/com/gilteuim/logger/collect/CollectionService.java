@@ -47,6 +47,8 @@ public class CollectionService extends Service {
     public static final String ACTION_MARK_START = "com.gilteuim.logger.MARK_START";
     public static final String ACTION_MARK_END = "com.gilteuim.logger.MARK_END";
     public static final String EXTRA_BUILDING_ID = "building_id";
+    public static final String EXTRA_BUILDING_CODE = "building_code";
+    public static final String EXTRA_SPLIT_ROLE = "split_role";
     public static final String EXTRA_BUILDING_NAME = "building_name";
     public static final String EXTRA_FLOOR = "floor";
     public static final String EXTRA_LOBBY = "lobby";
@@ -125,6 +127,8 @@ public class CollectionService extends Service {
         s.sessionId = id;
         s.buildingId = in.getLongExtra(EXTRA_BUILDING_ID, 0);
         s.buildingName = in.getStringExtra(EXTRA_BUILDING_NAME);
+        s.buildingCode = in.getStringExtra(EXTRA_BUILDING_CODE);
+        s.splitRole = in.getStringExtra(EXTRA_SPLIT_ROLE);
         s.startFloor = in.getStringExtra(EXTRA_FLOOR);
         s.startLobby = in.getStringExtra(EXTRA_LOBBY);
         s.carry = in.getStringExtra(EXTRA_CARRY);
@@ -320,7 +324,9 @@ public class CollectionService extends Service {
             JSONObject o = new JSONObject();
             o.put("schema_version", 1);
             o.put("session_id", session.sessionId);
-            o.put("building_id", session.buildingId);
+            o.put("building_id", session.buildingCode == null ? com.gilteuim.logger.core.SplitRole.customCode(session.buildingId) : session.buildingCode);
+            o.put("building_row_id", session.buildingId);
+            o.put("split_role", session.splitRole == null ? com.gilteuim.logger.core.SplitRole.TRAIN : session.splitRole);
             o.put("building_name", session.buildingName);
             o.put("start_floor", session.startFloor);
             o.put("start_lobby", session.startLobby);

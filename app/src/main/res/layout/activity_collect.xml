@@ -24,6 +24,8 @@
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:text="@string/kind_elevator" />
             <com.google.android.material.chip.Chip android:id="@+id/kind_escalator" style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_escalator" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_moving_walk" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_moving_walk" />
             <com.google.android.material.chip.Chip android:id="@+id/kind_stairs" style="@style/Widget.Material3.Chip.Filter"
                 android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_stairs" />
             <com.google.android.material.chip.Chip android:id="@+id/kind_wait" style="@style/Widget.Material3.Chip.Filter"

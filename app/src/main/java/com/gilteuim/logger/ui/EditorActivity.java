@@ -34,8 +34,8 @@ import java.util.UUID;
 /** 사후 타임라인 편집기: 경계 ±0.1 s 조정, 층·로비·방향 입력, 음성 동기 환산. 저장은 항상 revision 추가. */
 public class EditorActivity extends BaseActivity {
     public static final String EXTRA_SESSION = "session";
-    private static final int[] KIND_IDS = {R.id.ek_elevator, R.id.ek_escalator, R.id.ek_stairs, R.id.ek_wait, R.id.ek_pass, R.id.ek_ordinary};
-    private static final String[] KINDS = {"elevator", "escalator", "stairs", "wait", "pass", "ordinary"};
+    private static final int[] KIND_IDS = {R.id.ek_elevator, R.id.ek_escalator, R.id.ek_moving_walk, R.id.ek_stairs, R.id.ek_wait, R.id.ek_pass, R.id.ek_ordinary};
+    private static final String[] KINDS = {"elevator", "escalator", "moving_walk", "stairs", "wait", "pass", "ordinary"};
     private static final int[] DIR_IDS = {R.id.ed_up, R.id.ed_down, R.id.ed_none};
     private static final String[] DIRS = {"up", "down", ""};
     private static final int[] CARRY_IDS = {R.id.ec_hand_view, R.id.ec_hand_swing, R.id.ec_pocket, R.id.ec_bag};

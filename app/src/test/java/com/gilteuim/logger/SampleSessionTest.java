@@ -78,10 +78,13 @@ public class SampleSessionTest {
         w.eventId = "evt-2"; w.sessionId = sid; w.revision = 1; w.kind = "wait";
         w.tStartNs = start + 40_000_000_000L; w.tEndNs = start + 48_000_000_000L; w.carry = "pocket";
         evs.add(w);
+        EventEntity mw = w.copy();
+        mw.eventId = "evt-3"; mw.kind = "moving_walk"; mw.tStartNs = start + 50_000_000_000L; mw.tEndNs = start + 55_000_000_000L;
+        evs.add(mw);
         SessionFiles.writeEvents(dir, evs);
 
         JSONObject m = new JSONObject();
-        m.put("schema_version", 1).put("session_id", sid).put("building_id", 1).put("building_name", "A")
+        m.put("schema_version", 1).put("session_id", sid).put("building_id", "inha_60th").put("split_role", "train").put("building_name", "A")
                 .put("start_floor", "1").put("start_lobby", "동문").put("carry", "pocket")
                 .put("start_kst", "2026-12-03T10:00:00.000+09:00").put("start_wall_ms", 1780000000000L)
                 .put("start_elapsed_ns", start).put("end_elapsed_ns", start + dur).put("end_status", "completed")

@@ -44,6 +44,9 @@ final class BuildingDialog {
                         BuildingEntity e = new BuildingEntity();
                         e.name = n;
                         id = dao.insertBuilding(e);
+                        e.id = id;
+                        e.code = com.gilteuim.logger.core.SplitRole.customCode(id);
+                        dao.updateBuilding(e);
                     } else {
                         existing.name = n;
                         dao.updateBuilding(existing);
