@@ -78,9 +78,11 @@ public class DiagnosticService extends Service {
     private int screenOffCount = 0;
     private final JSONArray wifiRequests = new JSONArray();
     private final JSONArray wifiBroadcasts = new JSONArray();
-    private int lastRequestIdx = -1;
+    private int pendingIdx = -1;       // startScan() 이 성공한 요청만 결과 매칭 대상
+    private long pendingReqNs = 0;
+    private int matchedCount = 0;
     private long prevMaxSeenUs = 0;
-    private final boolean[] matched = new boolean[WIFI_SCHEDULE_S.length];
+    private static final long MATCH_WINDOW_NS = 20_000_000_000L;
     private TokenBucket bucket;
 
     @Nullable @Override public IBinder onBind(Intent i) { return null; }
@@ -195,11 +197,14 @@ public class DiagnosticService extends Service {
                     b.put("max_seen_us", maxSeen);
                     b.put("newest_age_ms", maxSeen == 0 ? JSONObject.NULL : (recv - maxSeen * 1000L) / 1e6);
                     b.put("timestamp_changed", maxSeen != prevMaxSeenUs);
-                    b.put("after_request_idx", lastRequestIdx);
+                    boolean match = pendingIdx >= 0 && (recv - pendingReqNs) <= MATCH_WINDOW_NS;
+                    b.put("after_request_idx", match ? pendingIdx : -1);
                     prevMaxSeenUs = maxSeen;
-                    if (lastRequestIdx >= 0 && !matched[lastRequestIdx]) {
-                        matched[lastRequestIdx] = true;
-                        JSONObject rq = wifiRequests.getJSONObject(lastRequestIdx);
+                    if (match) {
+                        int mi = pendingIdx;
+                        pendingIdx = -1;
+                        matchedCount++;
+                        JSONObject rq = wifiRequests.getJSONObject(mi);
                         rq.put("result_broadcast", true);
                         rq.put("latency_to_result_ms", (recv - rq.getLong("t_request_ns")) / 1e6);
                         rq.put("updated", upd);
@@ -227,7 +232,17 @@ public class DiagnosticService extends Service {
             rq.put("planned_offset_s", WIFI_SCHEDULE_S[idx]);
             rq.put("t_offset_s", (now - startNs) / 1e9);
             rq.put("t_request_ns", now);
-            rq.put("foreground", AppState.isForeground());
+            boolean fg = AppState.isForeground();
+            rq.put("foreground", fg);
+            if (!fg) {
+                // 전경 측정이 끝났으므로 토큰을 쓰지 않고 건너뛴 요청으로 기록
+                rq.put("skipped", "background");
+                rq.put("bucket_allowed", JSONObject.NULL);
+                rq.put("start_scan_returned", false);
+                rq.put("result_broadcast", false);
+                wifiRequests.put(rq);
+                return;
+            }
             boolean allowed = bucket.tryAcquire(SystemClock.elapsedRealtime());
             rq.put("bucket_allowed", allowed);
             if (allowed) {
@@ -239,7 +254,10 @@ public class DiagnosticService extends Service {
             }
             rq.put("result_broadcast", false);
             wifiRequests.put(rq);
-            lastRequestIdx = idx;
+            if (rq.optBoolean("start_scan_returned")) { // 수락된 요청만 결과 매칭 대상
+                pendingIdx = idx;
+                pendingReqNs = now;
+            }
         } catch (JSONException ignored) { }
     }
 
@@ -277,7 +295,7 @@ public class DiagnosticService extends Service {
                 recorder.stop();
                 JSONArray st = new JSONArray();
                 for (int i = 0; i < 5; i++) {
-                    JSONObject s = DiagInfo.statsJson(SensorRecorder.NAMES[i], recorder.stats[i]);
+                    JSONObject s = DiagInfo.statsJson(SensorRecorder.NAMES[i], recorder.stats[i], startNs, end);
                     s.put("available", recorder.available[i]);
                     st.put(s);
                 }
@@ -286,7 +304,7 @@ public class DiagnosticService extends Service {
             if ("wifi".equals(mode)) {
                 o.put("scan_requests", wifiRequests);
                 o.put("scan_broadcasts", wifiBroadcasts);
-                o.put("passive_broadcast_count", wifiBroadcasts.length() - countMatched());
+                o.put("passive_broadcast_count", wifiBroadcasts.length() - matchedCount);
                 o.put("wifi_info", DiagInfo.wifiInfo(c));
             }
             File f = DiagInfo.write(c, mode, o);
@@ -297,8 +315,6 @@ public class DiagnosticService extends Service {
         }
         cleanup();
     }
-
-    private int countMatched() { int n = 0; for (boolean b : matched) if (b) n++; return n; }
 
     private void cleanup() {
         for (BroadcastReceiver r : new BroadcastReceiver[]{alarmReceiver, screenReceiver, wifiReceiver}) {

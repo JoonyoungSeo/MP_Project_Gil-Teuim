@@ -40,6 +40,9 @@ public final class StreamStats {
     }
 
     public synchronized long count() { return n; }
+    /** 첫/마지막 t_event (샘플이 없으면 Long.MIN_VALUE). */
+    public synchronized long firstEventNs() { return firstEvent; }
+    public synchronized long lastEventNs() { return lastEvent; }
     public synchronized long gapCount() { return gapOverThresholdCount; }
     public synchronized double maxGapMs() { return maxGapNs / 1e6; }
 

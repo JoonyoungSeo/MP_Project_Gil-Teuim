@@ -102,6 +102,54 @@ public class CoreTest {
         assertEquals("custom_7", com.gilteuim.logger.core.SplitRole.customCode(7));
     }
 
+    @Test public void coverageReportsUnobservedTail() {
+        StreamStats s = new StreamStats();
+        long t = 1_000_000_000L;
+        for (int i = 0; i < 101; i++) { s.add(t, t); t += 10_000_000L; } // 1s 동안 100Hz 후 침묵
+        long winStart = 1_000_000_000L, winEnd = winStart + 900_000_000_000L; // 15분 창
+        Coverage c = Coverage.of(s, winStart, winEnd);
+        assertEquals(0, s.gapCount()); // StreamStats 만 보면 공백 0
+        assertFalse(c.noSamples);
+        assertTrue(c.tailGapMs > 898_000);
+        assertEquals(1, c.gapsOver500InclEdges);
+        assertTrue(c.coveragePct < 1.0);
+        assertTrue(c.maxGapInclEdgesMs > 898_000);
+    }
+
+    @Test public void coverageNoSamplesIsFullGap() {
+        Coverage c = Coverage.of(new StreamStats(), 0, 60_000_000_000L);
+        assertTrue(c.noSamples);
+        assertEquals(0.0, c.coveragePct, 1e-9);
+        assertEquals(60_000.0, c.maxGapInclEdgesMs, 1e-6);
+        assertEquals(1, c.gapsOver500InclEdges);
+    }
+
+    @Test public void coverageFullStreamIsClean() {
+        StreamStats s = new StreamStats();
+        long t = 0;
+        for (int i = 0; i <= 600; i++) { s.add(t, t); t += 100_000_000L; }
+        Coverage c = Coverage.of(s, 0, 60_000_000_000L);
+        assertEquals(100.0, c.coveragePct, 1e-6);
+        assertEquals(0, c.gapsOver500InclEdges);
+    }
+
+    @Test public void eventBoundsNamesOffendingBoundary() {
+        long s0 = 1_000_000_000_000L, e0 = s0 + 60_000_000_000L;
+        assertNull(EventBounds.validate(s0 + 1_000_000_000L, s0 + 10_000_000_000L, s0, e0));
+        assertTrue(EventBounds.validate(s0 - 1_000_000_000L, s0 + 5_000_000_000L, s0, e0).startsWith("시작 경계가 세션 시작"));
+        assertTrue(EventBounds.validate(s0 + 5_000_000_000L, e0 + 2_000_000_000L, s0, e0).startsWith("끝 경계가 세션 종료"));
+        assertTrue(EventBounds.validate(s0 + 20_000_000_000L, s0 + 10_000_000_000L, s0, e0).contains("앞"));
+        assertNull(EventBounds.validate(s0, e0, s0, e0)); // 경계 포함
+    }
+
+    @Test public void recoverEndUsesLatestPersistedData() {
+        long start = 100;
+        assertEquals(100, RecoverUtil.endNs(start, 0, 0, 0));
+        // 하트비트는 10 s 주기 → 8 s 지점에서 죽으면 하트비트=시작. 센서·이벤트가 더 늦다.
+        assertEquals(8_000, RecoverUtil.endNs(start, start, 7_900, 8_000));
+        assertEquals(9_000, RecoverUtil.endNs(start, 5_000, 7_900, 9_000));
+    }
+
     @Test public void oneUi() {
         assertEquals("5.1", OneUiVersion.fromSemPlatformInt(130100));
         assertEquals("8.5", OneUiVersion.fromSemPlatformInt(160500));

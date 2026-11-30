@@ -71,6 +71,19 @@ public final class DiagInfo {
         return o;
     }
 
+    /** 창(시작~끝) 대비 커버리지까지 포함: 센서가 잠들어 꼬리가 비는 경우, 샘플이 하나도 없는 경우도 공백으로 드러낸다. */
+    public static JSONObject statsJson(String name, StreamStats s, long winStartNs, long winEndNs) throws JSONException {
+        JSONObject o = statsJson(name, s);
+        com.gilteuim.logger.core.Coverage c = com.gilteuim.logger.core.Coverage.of(s, winStartNs, winEndNs);
+        o.put("no_samples", c.noSamples);
+        o.put("head_gap_ms", round(c.headGapMs, 1));
+        o.put("tail_gap_ms", round(c.tailGapMs, 1));
+        o.put("coverage_pct", round(c.coveragePct, 2));
+        o.put("max_gap_incl_edges_ms", round(c.maxGapInclEdgesMs, 1));
+        o.put("gaps_over_500ms_incl_edges", c.gapsOver500InclEdges);
+        return o;
+    }
+
     private static double round(double v, int d) {
         double m = Math.pow(10, d);
         return Math.round(v * m) / m;

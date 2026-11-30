@@ -166,9 +166,10 @@ public class DiagnosticsActivity extends BaseActivity {
                 JSONArray st = o.optJSONArray("streams");
                 if (st != null) for (int i = 0; i < st.length(); i++) {
                     JSONObject s = st.getJSONObject(i);
-                    sb.append(String.format(Locale.US, "%s n=%d %.1fHz med=%.1f p95=%.1f maxgap=%.0fms gaps>0.5s=%d\n", s.optString("sensor"),
+                    sb.append(String.format(Locale.US, "%s n=%d %.1fHz med=%.1f p95=%.1f maxgap=%.0fms gaps>0.5s=%d 커버리지=%.1f%% 꼬리=%.0fms%s\n", s.optString("sensor"),
                             s.optLong("n"), s.optDouble("effective_hz"), s.optDouble("interval_median_ms"), s.optDouble("interval_p95_ms"),
-                            s.optDouble("max_gap_ms"), s.optLong("gaps_over_500ms")));
+                            s.optDouble("max_gap_incl_edges_ms", s.optDouble("max_gap_ms")), s.optLong("gaps_over_500ms_incl_edges", s.optLong("gaps_over_500ms")),
+                            s.optDouble("coverage_pct", 100), s.optDouble("tail_gap_ms", 0), s.optBoolean("no_samples") ? " [샘플 없음]" : ""));
                 }
             }
             return sb.toString().trim();
@@ -222,23 +223,32 @@ public class DiagnosticsActivity extends BaseActivity {
     }
 
     static String summaryCsv(File[] fs) {
-        StringBuilder sb = new StringBuilder("file,kind,latency_us,wake_lock,sensors_on,elapsed_sec,screen_off_sec,sensor,n,effective_hz,interval_median_ms,interval_p95_ms,max_gap_ms,gaps_over_500ms,latency_median_ms,latency_p95_ms,latency_max_ms,battery_start,battery_end,battery_delta_pp\n");
+        StringBuilder sb = new StringBuilder("file,kind,latency_us,wake_lock,sensors_on,elapsed_sec,screen_off_sec,sensor,n,effective_hz,interval_median_ms,interval_p95_ms,max_gap_ms,gaps_over_500ms,latency_median_ms,latency_p95_ms,latency_max_ms,coverage_pct,head_gap_ms,tail_gap_ms,max_gap_incl_edges_ms,gaps_over_500ms_incl_edges,no_samples,battery_start,battery_end,battery_delta_pp\n");
         for (File f : fs) {
             try {
                 JSONObject o = new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+                if (!o.has("battery_start_pct")) continue; // info 스냅샷은 제외
+                String head = f.getName() + "," + o.optString("kind") + "," + o.optLong("max_report_latency_us") + ","
+                        + o.optBoolean("wake_lock") + "," + o.optBoolean("sensors_on") + "," + o.optDouble("elapsed_sec") + ","
+                        + o.optDouble("screen_off_total_sec") + ",";
+                String batt = "," + o.optInt("battery_start_pct") + "," + o.optInt("battery_end_pct") + "," + o.optInt("battery_delta_pp") + "\n";
                 JSONArray st = o.optJSONArray("streams");
-                if (st == null) continue;
+                if (st == null || st.length() == 0) {
+                    // 센서 OFF 기준선(대기 배터리) / Wi-Fi 런: 런 단위 행 하나 (센서 열은 비움)
+                    // head 뒤 센서 관련 16개 열(sensor…no_samples)을 비우고 배터리 열만 채운다
+                    sb.append(head).append(",,,,,,,,,,,,,,,").append(batt);
+                    continue;
+                }
                 for (int i = 0; i < st.length(); i++) {
                     JSONObject s = st.getJSONObject(i);
-                    sb.append(f.getName()).append(',').append(o.optString("kind")).append(',').append(o.optLong("max_report_latency_us")).append(',')
-                            .append(o.optBoolean("wake_lock")).append(',').append(o.optBoolean("sensors_on")).append(',')
-                            .append(o.optDouble("elapsed_sec")).append(',').append(o.optDouble("screen_off_total_sec")).append(',')
-                            .append(s.optString("sensor")).append(',').append(s.optLong("n")).append(',').append(s.optDouble("effective_hz")).append(',')
+                    sb.append(head).append(s.optString("sensor")).append(',').append(s.optLong("n")).append(',').append(s.optDouble("effective_hz")).append(',')
                             .append(s.optDouble("interval_median_ms")).append(',').append(s.optDouble("interval_p95_ms")).append(',')
                             .append(s.optDouble("max_gap_ms")).append(',').append(s.optLong("gaps_over_500ms")).append(',')
                             .append(s.optDouble("latency_median_ms")).append(',').append(s.optDouble("latency_p95_ms")).append(',')
-                            .append(s.optDouble("latency_max_ms")).append(',').append(o.optInt("battery_start_pct")).append(',')
-                            .append(o.optInt("battery_end_pct")).append(',').append(o.optInt("battery_delta_pp")).append('\n');
+                            .append(s.optDouble("latency_max_ms")).append(',').append(s.optDouble("coverage_pct")).append(',')
+                            .append(s.optDouble("head_gap_ms")).append(',').append(s.optDouble("tail_gap_ms")).append(',')
+                            .append(s.optDouble("max_gap_incl_edges_ms")).append(',').append(s.optLong("gaps_over_500ms_incl_edges")).append(',')
+                            .append(s.optBoolean("no_samples")).append(batt);
                 }
             } catch (Exception ignored) { }
         }

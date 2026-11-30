@@ -220,8 +220,15 @@ public class EditorActivity extends BaseActivity {
     private void saveRevision(boolean delete) {
         if (cur == null) return;
         readFields();
-        EventEntity orig = null;
-        for (EventEntity e : EventRevisions.latest(allRevs)) if (e.eventId.equals(cur.eventId)) orig = e;
+        if (!delete) {
+            long hi = session.endElapsedNs > 0 ? session.endElapsedNs : session.lastFlushElapsedNs;
+            String problem = com.gilteuim.logger.core.EventBounds.validate(cur.tStartNs, cur.tEndNs, session.startElapsedNs, hi);
+            if (problem != null) {
+                new AlertDialog.Builder(this).setTitle("저장할 수 없음").setMessage(problem + "\n경계를 세션 구간 안으로 조정하세요.")
+                        .setPositiveButton(android.R.string.ok, null).show();
+                return;
+            }
+        }
         if (delete) cur.kind = "deleted";
         cur.source = audioSynced ? "sync_audio_edit" : "edit";
         cur.revision = EventRevisions.nextRevision(allRevs, cur.eventId);

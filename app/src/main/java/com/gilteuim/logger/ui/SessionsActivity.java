@@ -86,7 +86,25 @@ public class SessionsActivity extends BaseActivity {
         refreshHandler.removeCallbacks(refreshTick);
     }
 
+    private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile boolean busy;
+
+    private void setBusy(boolean b, String msg) {
+        busy = b;
+        findViewById(R.id.btn_zip).setEnabled(!b);
+        if (msg != null) Snackbar.make(list, msg, b ? Snackbar.LENGTH_INDEFINITE : Snackbar.LENGTH_SHORT).show();
+    }
+
+    private boolean alive() { return !isFinishing() && !isDestroyed(); }
+
+    @Override protected void onDestroy() {
+        io.shutdown();
+        super.onDestroy();
+    }
+
+    /** ZIP 생성(수십만 행 압축)은 작업 스레드에서 수행하고 완료만 UI 로 되돌린다. */
     private void makeZip() {
+        if (busy) return;
         List<File> dirs = new ArrayList<>();
         for (SessionEntity s : items) if (checked.contains(s.sessionId) && !isRecording(s)) dirs.add(new File(s.folderPath));
         if (dirs.isEmpty()) { Snackbar.make(list, R.string.select_sessions, Snackbar.LENGTH_SHORT).show(); return; }
@@ -95,33 +113,54 @@ public class SessionsActivity extends BaseActivity {
         String name = dirs.size() == 1 ? "gilteuim_" + dirs.get(0).getName().substring(0, 8) + "_" + ts + ".zip"
                 : "gilteuim_multi" + dirs.size() + "_" + ts + ".zip";
         File out = new File(exp, name);
-        try {
-            ZipExporter.zip(dirs.toArray(new File[0]), out);
-        } catch (Exception e) {
-            Snackbar.make(list, "ZIP 실패: " + e.getMessage(), Snackbar.LENGTH_LONG).show();
-            return;
-        }
-        lastZip = out;
-        Snackbar.make(list, getString(R.string.zip_done, out.getName()), Snackbar.LENGTH_INDEFINITE)
-                .setAction(R.string.save_to, v -> createDoc.launch(out.getName()))
-                .show();
-        new AlertDialog.Builder(this).setTitle(getString(R.string.zip_done, out.getName())).setMessage(out.getAbsolutePath()
-                        + "\n\nadb pull " + out.getAbsolutePath())
-                .setPositiveButton(R.string.save_to, (d, w) -> createDoc.launch(out.getName()))
-                .setNeutralButton(R.string.share, (d, w) -> share(out))
-                .setNegativeButton(R.string.cancel, null).show();
+        setBusy(true, getString(R.string.zip_working));
+        io.execute(() -> {
+            String err = null;
+            try {
+                ZipExporter.zip(dirs.toArray(new File[0]), out);
+            } catch (Exception e) {
+                err = String.valueOf(e.getMessage());
+            }
+            final String error = err;
+            runOnUiThread(() -> {
+                if (!alive()) return;
+                setBusy(false, null);
+                if (error != null) {
+                    Snackbar.make(list, "ZIP 실패: " + error, Snackbar.LENGTH_LONG).show();
+                    return;
+                }
+                lastZip = out;
+                Snackbar.make(list, getString(R.string.zip_done, out.getName()), Snackbar.LENGTH_LONG).show();
+                new AlertDialog.Builder(this).setTitle(getString(R.string.zip_done, out.getName())).setMessage(out.getAbsolutePath()
+                                + "\n\nadb pull " + out.getAbsolutePath())
+                        .setPositiveButton(R.string.save_to, (d, w) -> createDoc.launch(out.getName()))
+                        .setNeutralButton(R.string.share, (d, w) -> share(out))
+                        .setNegativeButton(R.string.cancel, null).show();
+            });
+        });
     }
 
+    /** SAF 문서 공급자가 느릴 수 있으므로 복사도 작업 스레드에서 수행. */
     private void copyZipTo(Uri uri) {
-        if (uri == null || lastZip == null) return;
-        try (InputStream in = new FileInputStream(lastZip); OutputStream o = getContentResolver().openOutputStream(uri)) {
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
-            Snackbar.make(list, "저장됨", Snackbar.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Snackbar.make(list, "저장 실패: " + e.getMessage(), Snackbar.LENGTH_LONG).show();
-        }
+        if (uri == null || lastZip == null || busy) return;
+        final File src = lastZip;
+        setBusy(true, getString(R.string.zip_saving));
+        io.execute(() -> {
+            String err = null;
+            try (InputStream in = new FileInputStream(src); OutputStream o = getContentResolver().openOutputStream(uri)) {
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+            } catch (Exception e) {
+                err = String.valueOf(e.getMessage());
+            }
+            final String error = err;
+            runOnUiThread(() -> {
+                if (!alive()) return;
+                setBusy(false, null);
+                Snackbar.make(list, error == null ? "저장됨" : "저장 실패: " + error, error == null ? Snackbar.LENGTH_SHORT : Snackbar.LENGTH_LONG).show();
+            });
+        });
     }
 
     private void share(File f) {

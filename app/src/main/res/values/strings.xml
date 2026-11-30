@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">길트임 로거</string>
+    <string name="channel_alert">수집 중단 알림</string>
+    <string name="write_failed_title">수집이 중단되었습니다</string>
+    <string name="write_failed_msg">파일 저장에 실패했습니다(저장 공간 부족 가능). 세션은 aborted 로 표시되고 저장된 행만 남습니다.</string>
     <string name="channel_collect">수집 세션</string>
     <string name="notif_title">길트임 수집 중</string>
     <string name="notif_starting">수집을 시작하는 중…</string>
@@ -22,6 +25,7 @@
     <string name="diagnostics">진단</string>
     <string name="settings">설정</string>
     <string name="running_banner">수집 중인 세션이 있습니다 — 열기</string>
+    <string name="diag_running_blocked">진단이 실행 중입니다. 끝난 뒤에 수집을 시작하세요.</string>
     <string name="need_building">건물을 먼저 등록하세요.</string>
     <string name="loc_off_title">위치 설정이 꺼져 있습니다</string>
     <string name="loc_off_msg">Wi-Fi 스캔 결과를 받으려면 위치 설정이 켜져 있어야 합니다. 설정을 열거나, Wi-Fi 없이 IMU+기압만 수집할 수 있습니다.</string>
@@ -58,6 +62,8 @@
 
     <string name="sessions_title">세션</string>
     <string name="make_zip">ZIP 만들기</string>
+    <string name="zip_working">ZIP 생성 중… (세션이 크면 시간이 걸립니다)</string>
+    <string name="zip_saving">선택한 위치에 저장 중…</string>
     <string name="zip_done">ZIP 생성: %1$s</string>
     <string name="save_to">저장…</string>
     <string name="share">공유</string>

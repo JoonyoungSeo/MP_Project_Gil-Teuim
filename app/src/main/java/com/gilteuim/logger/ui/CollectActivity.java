@@ -38,6 +38,13 @@ public class CollectActivity extends BaseActivity {
                 lobbyMsg.setText(AppState.lobbyMarkCount == 0 ? "" : getString(R.string.lobby_msg_fmt, AppState.lobbyMarkCount, AppState.lobbyMarkMsg));
                 reduced.setVisibility(AppState.reduced ? View.VISIBLE : View.GONE);
             } else if (everRan) {
+                String err = AppState.errorMsg;
+                if (err != null) {
+                    AppState.errorMsg = null;
+                    new androidx.appcompat.app.AlertDialog.Builder(CollectActivity.this).setTitle(R.string.write_failed_title)
+                            .setMessage(err).setPositiveButton(android.R.string.ok, (d, w) -> finish()).setCancelable(false).show();
+                    return;
+                }
                 finish();
                 return;
             }

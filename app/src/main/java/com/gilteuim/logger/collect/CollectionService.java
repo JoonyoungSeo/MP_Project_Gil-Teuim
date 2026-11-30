@@ -22,6 +22,7 @@ import androidx.core.app.ServiceCompat;
 
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.core.EventRevisions;
+import com.gilteuim.logger.core.RecoverUtil;
 import com.gilteuim.logger.core.TimeConv;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
@@ -54,6 +55,7 @@ public class CollectionService extends Service {
     public static final String EXTRA_FLOOR = "floor";
     public static final String EXTRA_LOBBY = "lobby";
     public static final String EXTRA_CARRY = "carry";
+    public static final String EXTRA_REDUCED = "reduced";
     public static final String EXTRA_KIND = "kind";
     public static final String EXTRA_T_NS = "t_ns";
     static final String CHANNEL = "collect";
@@ -71,6 +73,7 @@ public class CollectionService extends Service {
     private boolean foregroundStarted;
     private boolean wakeLockUsed;
     private boolean stopping;
+    private String writeError;
     private long latencyUs;
     private EventEntity openEvent;
     private final Runnable ticker = new Runnable() {
@@ -111,7 +114,8 @@ public class CollectionService extends Service {
     private void startSession(Intent in) {
         Context c = getApplicationContext();
         dao = AppDatabase.get(c).dao();
-        boolean locOk = DeviceInfo.hasLocationPermission(c);
+        // 사용자가 "Wi-Fi 없이 계속"을 고른 경우(EXTRA_REDUCED)에도 FGS·Wi-Fi 없이 축소 모드로 진행
+        boolean locOk = DeviceInfo.hasLocationPermission(c) && !in.getBooleanExtra(EXTRA_REDUCED, false);
         ensureChannel();
         if (locOk) {
             // startForegroundService 직후 즉시 startForeground
@@ -161,6 +165,7 @@ public class CollectionService extends Service {
         }
 
         recorder = new SensorRecorder((SensorManager) getSystemService(SENSOR_SERVICE), files.sensors, latencyUs, false);
+        recorder.errorHook = () -> main.post(this::onWriteFailure);
         recorder.start();
         if (locOk) {
             wifi = new WifiScanner(c, files.wifi, files.scans);
@@ -213,6 +218,27 @@ public class CollectionService extends Service {
         AppState.openEventKind = null;
     }
 
+    // ---- 쓰기 실패 ----
+    private void onWriteFailure() {
+        if (session == null || stopping) return;
+        AppState.errorMsg = getString(R.string.write_failed_msg);
+        NotificationChannel ch = new NotificationChannel("alert", getString(R.string.channel_alert), NotificationManager.IMPORTANCE_HIGH);
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        nm.createNotificationChannel(ch);
+        nm.notify(1003, new NotificationCompat.Builder(this, "alert").setSmallIcon(R.drawable.ic_stat_collect)
+                .setContentTitle(getString(R.string.write_failed_title)).setContentText(getString(R.string.write_failed_msg))
+                .setAutoCancel(true).build());
+        finishSession("aborted");
+    }
+
+    /** 메인 스레드에서 실행하고 끝날 때까지 기다린다(이미 메인이면 바로 실행). */
+    private void runOnMainAndWait(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); return; }
+        final java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);
+        main.post(() -> { try { r.run(); } finally { l.countDown(); } });
+        try { l.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
     // ---- 종료 ----
     private synchronized void finishSession(String status) {
         if (session == null || stopping) return;
@@ -233,7 +259,8 @@ public class CollectionService extends Service {
 
     private void doFinish(String status) {
         long end = SystemClock.elapsedRealtimeNanos();
-        if (wifi != null) main.post(() -> wifi.stop());
+        // 파일을 닫기 전에 스캐너를 소유 스레드(main)에서 먼저 정지해, 진행 중 스캔의 aborted_at_stop 행이 유실되지 않게 한다.
+        if (wifi != null) runOnMainAndWait(() -> wifi.stop());
         recorder.stop();
         synchronized (this) {
             if (openEvent != null) {
@@ -246,14 +273,22 @@ public class CollectionService extends Service {
         files.closeAll();
         session.endElapsedNs = end;
         session.lastFlushElapsedNs = end;
+        boolean failed = recorder.writeError != null || (wifi != null && wifi.writeFailed);
+        if (failed) status = "aborted";
         session.status = status;
-        long[] r = recorder.rows;
-        session.accRows = r[0]; session.gyrRows = r[1]; session.magRows = r[2];
-        session.grvRows = r[3]; session.prsRows = r[4];
-        session.wifiRows = wifi == null ? 0 : wifi.wifiRows;
-        session.scanRows = wifi == null ? 0 : wifi.scanRecords;
-        session.gapOver500msCount = recorder.totalGaps();
-        session.maxGapMs = (long) recorder.maxGapMs();
+        if (failed) {
+            // 쓰기 실패: 콜백 수가 아니라 실제로 남은 파일 내용으로 행 수를 다시 센다.
+            countRows(session);
+            writeError = recorder.writeError != null ? String.valueOf(recorder.writeError.getMessage()) : "wifi/scans write failed";
+        } else {
+            long[] r = recorder.rows;
+            session.accRows = r[0]; session.gyrRows = r[1]; session.magRows = r[2];
+            session.grvRows = r[3]; session.prsRows = r[4];
+            session.wifiRows = wifi == null ? 0 : wifi.wifiRows;
+            session.scanRows = wifi == null ? 0 : wifi.scanRecords;
+            session.gapOver500msCount = recorder.totalGaps();
+            session.maxGapMs = (long) recorder.maxGapMs();
+        }
         try {
             SessionFiles.writeEvents(files.dir, dao.events(session.sessionId));
         } catch (IOException ignored) { }
@@ -354,7 +389,7 @@ public class CollectionService extends Service {
                 so.put("requested_period_us", SensorRecorder.PERIOD_US[i]);
                 so.put("max_report_latency_us", latencyUs);
                 so.put("register_ok", recorder != null && recorder.available[i]);
-                if (recorder != null && session.endElapsedNs != 0) so.put("rows", recorder.rows[i]);
+                if (recorder != null && session.endElapsedNs != 0) so.put("rows", sessionRows()[i]);
                 sensors.put(so);
             }
             o.put("sensors", sensors);
@@ -364,15 +399,21 @@ public class CollectionService extends Service {
             o.put("sync_beeps", beeps);
             o.put("sync_beep_note", "t_elapsed_ns 는 AudioTrack.play() 직전 시각. 출력 지연(수십 ms)은 uncertainty 에 반영할 것.");
             o.put("label_input_time_note", "라벨 입력(버튼) 시각은 분석 특징에서 제외한다.");
-            o.put("rows", new JSONObject().put("sensors", recorder == null ? 0 : recorder.totalRows())
-                    .put("wifi", wifi == null ? 0 : wifi.wifiRows).put("scans", wifi == null ? 0 : wifi.scanRecords));
-            o.put("gap_over_500ms_count", recorder == null ? 0 : recorder.totalGaps());
-            o.put("max_gap_ms", recorder == null ? 0 : recorder.maxGapMs());
+            long[] sr = sessionRows();
+            o.put("rows", new JSONObject().put("sensors", sr[0] + sr[1] + sr[2] + sr[3] + sr[4])
+                    .put("wifi", session.wifiRows).put("scans", session.scanRows));
+            o.put("gap_over_500ms_count", session.endElapsedNs != 0 ? session.gapOver500msCount : (recorder == null ? 0 : recorder.totalGaps()));
+            o.put("max_gap_ms", session.endElapsedNs != 0 ? session.maxGapMs : (recorder == null ? 0 : recorder.maxGapMs()));
+            if (writeError != null) o.put("write_error", writeError);
             File f = new File(files.dir, "session.json");
             try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), java.nio.charset.StandardCharsets.UTF_8)) {
                 w.write(o.toString(2));
             }
         } catch (JSONException | IOException ignored) { }
+    }
+
+    private long[] sessionRows() {
+        return new long[]{session.accRows, session.gyrRows, session.magRows, session.grvRows, session.prsRows};
     }
 
     /** 앱 시작 시 호출: 서비스가 없는데 recording 인 세션 → aborted 처리 + 파일 정리. */
@@ -381,8 +422,21 @@ public class CollectionService extends Service {
         AppDao dao = AppDatabase.get(c).dao();
         for (SessionEntity s : dao.recordingSessions()) {
             s.status = "aborted";
-            if (s.endElapsedNs == 0) s.endElapsedNs = s.lastFlushElapsedNs;
-            countRows(s);
+            // 남아 있는 데이터에서 종료 시각 복구: 하트비트(≈10 s 주기)·센서 마지막 행·이벤트 시각 중 가장 늦은 값
+            long maxSensor = countRows(s);
+            List<EventEntity> evs = dao.events(s.sessionId);
+            long maxEv = 0;
+            for (EventEntity e : evs) {
+                maxEv = Math.max(maxEv, e.tStartNs);
+                if (e.tEndNs > 0) maxEv = Math.max(maxEv, e.tEndNs);
+            }
+            s.endElapsedNs = RecoverUtil.endNs(s.startElapsedNs, s.lastFlushElapsedNs, maxSensor, maxEv);
+            for (EventEntity e : evs) {
+                if (e.tEndNs < 0) { // 진행 중이던 이벤트는 복구한 종료 시각에서 닫는다
+                    e.tEndNs = Math.max(s.endElapsedNs, e.tStartNs);
+                    dao.updateEvent(e);
+                }
+            }
             dao.updateSession(s);
             File dir = new File(s.folderPath);
             try {
@@ -393,6 +447,20 @@ public class CollectionService extends Service {
                     JSONObject o = new JSONObject(txt);
                     o.put("end_status", "aborted");
                     o.put("end_elapsed_ns", s.endElapsedNs);
+                    o.put("recovered_from_abort", true);
+                    long[] rr = {s.accRows, s.gyrRows, s.magRows, s.grvRows, s.prsRows};
+                    o.put("rows", new JSONObject().put("sensors", rr[0] + rr[1] + rr[2] + rr[3] + rr[4])
+                            .put("wifi", s.wifiRows).put("scans", s.scanRows));
+                    o.put("gap_over_500ms_count", s.gapOver500msCount);
+                    o.put("max_gap_ms", s.maxGapMs);
+                    JSONArray sensors = o.optJSONArray("sensors");
+                    if (sensors != null) {
+                        for (int k = 0; k < sensors.length(); k++) {
+                            JSONObject so = sensors.getJSONObject(k);
+                            int idx = java.util.Arrays.asList(SensorRecorder.NAMES).indexOf(so.optString("name_key"));
+                            if (idx >= 0) so.put("rows", rr[idx]);
+                        }
+                    }
                     java.nio.file.Files.write(f.toPath(), o.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
             } catch (Exception ignored) { }
@@ -400,7 +468,8 @@ public class CollectionService extends Service {
     }
 
     /** 비정상 종료 세션: 파일에서 행 수를 다시 센다(통계는 정상 종료 때만 저장되므로). */
-    static void countRows(SessionEntity s) {
+    static long countRows(SessionEntity s) {
+        long maxEventNs = 0;
         long[] r = new long[5];
         long[] prev = new long[5];
         long gaps = 0, maxGapNs = 0;
@@ -415,6 +484,7 @@ public class CollectionService extends Service {
                 r[i]++;
                 try {
                     long t = Long.parseLong(f[1]);
+                    if (t > maxEventNs) maxEventNs = t;
                     if (prev[i] != 0) {
                         long d = t - prev[i];
                         if (d > 500_000_000L) gaps++;
@@ -429,6 +499,7 @@ public class CollectionService extends Service {
         s.maxGapMs = maxGapNs / 1_000_000L;
         s.wifiRows = Math.max(0, lines(new File(s.folderPath, "wifi.csv")) - 1);
         s.scanRows = Math.max(0, lines(new File(s.folderPath, "scans.csv")) - 1);
+        return maxEventNs;
     }
 
     private static long lines(File f) {

@@ -26,6 +26,8 @@ public final class AppState {
     public static volatile long gapCount = 0;
     public static volatile boolean reduced = false;
     public static volatile String lobbyMarkMsg = "";
+    /** 서비스가 세션을 중단한 이유(저장 실패 등). UI 가 표시하고 비운다. */
+    public static volatile String errorMsg = null;
     public static volatile int lobbyMarkCount = 0;
 
     public static void install(Application app) {

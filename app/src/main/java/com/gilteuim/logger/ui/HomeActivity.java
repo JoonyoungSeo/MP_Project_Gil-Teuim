@@ -94,14 +94,18 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void selectBuilding(BuildingEntity e) {
+        // split_role 기본값은 처음 선택하거나 실제로 건물이 바뀔 때만 적용(설정 화면 갔다 와도 사용자의 선택 유지)
+        boolean changed = selected == null || selected.id != e.id;
         selected = e;
         buildingView.setText(e.name, false);
         List<String> floors = new ArrayList<>();
         for (FloorEntity f : dao.floors(e.id)) floors.add(f.label);
         List<String> lobbies = new ArrayList<>();
         for (LobbyEntity l : dao.lobbies(e.id)) lobbies.add(l.name);
-        String role = com.gilteuim.logger.core.SplitRole.defaultFor(codeOf(e));
-        for (int i = 0; i < SPLIT_IDS.length; i++) if (com.gilteuim.logger.core.SplitRole.ALL[i].equals(role)) splitGroup.check(SPLIT_IDS[i]);
+        if (changed) {
+            String role = com.gilteuim.logger.core.SplitRole.defaultFor(codeOf(e));
+            for (int i = 0; i < SPLIT_IDS.length; i++) if (com.gilteuim.logger.core.SplitRole.ALL[i].equals(role)) splitGroup.check(SPLIT_IDS[i]);
+        }
         floorView.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, floors));
         lobbyView.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, lobbies));
     }
@@ -113,6 +117,10 @@ public class HomeActivity extends BaseActivity {
     private void onStartClicked() {
         if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
         if (selected == null) { Toast.makeText(this, R.string.need_building, Toast.LENGTH_SHORT).show(); return; }
+        if (com.gilteuim.logger.diag.DiagState.running) { // 진단과 수집은 동시에 실행하지 않는다(배터리·센서 측정 오염 방지)
+            Toast.makeText(this, R.string.diag_running_blocked, Toast.LENGTH_LONG).show();
+            return;
+        }
         List<String> need = new ArrayList<>();
         for (String p : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
                 Manifest.permission.POST_NOTIFICATIONS}) {
@@ -125,11 +133,11 @@ public class HomeActivity extends BaseActivity {
         if (DeviceInfo.hasLocationPermission(this) && !DeviceInfo.locationEnabled(this)) {
             new AlertDialog.Builder(this).setTitle(R.string.loc_off_title).setMessage(R.string.loc_off_msg)
                     .setPositiveButton(R.string.open_settings, (d, w) -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)))
-                    .setNegativeButton(R.string.continue_without_wifi, (d, w) -> launchSession())
+                    .setNegativeButton(R.string.continue_without_wifi, (d, w) -> launchSession(true))
                     .show();
             return;
         }
-        launchSession();
+        launchSession(false);
     }
 
     private String splitRole() {
@@ -138,7 +146,7 @@ public class HomeActivity extends BaseActivity {
         return com.gilteuim.logger.core.SplitRole.TRAIN;
     }
 
-    private void launchSession() {
+    private void launchSession(boolean forceReduced) {
         int checked = carryGroup.getCheckedChipId();
         String carry = "hand_view";
         for (int i = 0; i < CARRY_IDS.length; i++) if (CARRY_IDS[i] == checked) carry = CARRY_VALUES[i];
@@ -150,8 +158,10 @@ public class HomeActivity extends BaseActivity {
                 .putExtra(CollectionService.EXTRA_SPLIT_ROLE, splitRole())
                 .putExtra(CollectionService.EXTRA_FLOOR, floorView.getText().toString().trim())
                 .putExtra(CollectionService.EXTRA_LOBBY, lobbyView.getText().toString().trim())
-                .putExtra(CollectionService.EXTRA_CARRY, carry);
-        if (DeviceInfo.hasLocationPermission(this)) startForegroundService(i); else startService(i);
+                .putExtra(CollectionService.EXTRA_CARRY, carry)
+                .putExtra(CollectionService.EXTRA_REDUCED, forceReduced);
+        // "Wi-Fi 없이 계속"을 고르면 위치 권한이 있어도 FGS·Wi-Fi 없이 일반 서비스 경로로 시작
+        if (DeviceInfo.hasLocationPermission(this) && !forceReduced) startForegroundService(i); else startService(i);
         startActivity(new Intent(this, CollectActivity.class));
     }
 }

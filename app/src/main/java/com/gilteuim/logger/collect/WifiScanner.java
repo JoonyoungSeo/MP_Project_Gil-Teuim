@@ -43,6 +43,8 @@ public final class WifiScanner {
     public volatile int scanRecords = 0;
     public volatile long wifiRows = 0;
     public volatile int activeRequests = 0;
+    /** wifi.csv / scans.csv 쓰기 실패 여부(서비스가 세션을 aborted 로 표시). */
+    public volatile boolean writeFailed = false;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -172,7 +174,7 @@ public final class WifiScanner {
                 wifiRows++;
             }
             synchronized (wifiOut) {
-                try { wifiOut.write(sb.toString()); wifiOut.flush(); } catch (IOException ignored) { }
+                try { wifiOut.write(sb.toString()); wifiOut.flush(); } catch (IOException e) { writeFailed = true; }
             }
         }
     }
@@ -185,7 +187,7 @@ public final class WifiScanner {
         scanRecords++;
         synchronized (scansOut) {
             try { scansOut.write(Csv.scanRow(id, reqNs, recvNs, source, updated, status)); scansOut.flush(); }
-            catch (IOException ignored) { }
+            catch (IOException e) { writeFailed = true; }
         }
     }
 }

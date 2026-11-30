@@ -2,7 +2,7 @@ package com.gilteuim.logger.collect;
 
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
+import android.hardware.SensorEventListener2;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -17,7 +17,7 @@ import java.io.IOException;
  * 전용 HandlerThread 에서 센서 수신 → 값 복사 → StringBuilder 버퍼 → 1.5 s 마다 BufferedWriter flush.
  * 측정 시각 = SensorEvent.timestamp, 수신 시각 = elapsedRealtimeNanos().
  */
-public final class SensorRecorder implements SensorEventListener {
+public final class SensorRecorder implements SensorEventListener2 {
     public static final int[] TYPES = {Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE,
             Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_PRESSURE};
     public static final String[] NAMES = {"ACC", "GYR", "MAG", "GRV", "PRS"};
@@ -45,6 +45,9 @@ public final class SensorRecorder implements SensorEventListener {
     };
     public volatile long lastRecvNs = 0;
     public volatile IOException writeError;
+    /** 첫 쓰기 실패 시 센서(핸들러) 스레드에서 1회 호출. 서비스가 수집을 중단하고 사용자에게 알린다. */
+    public volatile Runnable errorHook;
+    private volatile java.util.concurrent.CountDownLatch flushLatch;
     /** 이벤트마다 호출되는 가벼운 훅(진단 종료 판정용). 센서 스레드에서 실행. */
     public volatile Runnable eventHook;
 
@@ -73,11 +76,23 @@ public final class SensorRecorder implements SensorEventListener {
         handler.postDelayed(flusher, FLUSH_MS);
     }
 
-    /** 리스너 해제 후, 큐에 남은 flush 까지 처리하고 스레드 종료. */
+    /**
+     * 등록된 상태에서 하드웨어 FIFO 를 flush 하고(배칭 지연 1 s 에서 남은 샘플 회수) 완료를 기다린 뒤
+     * 리스너를 해제하고 버퍼를 마지막으로 쓴 다음 스레드를 종료한다.
+     */
     public void stop() {
+        int expected = 0;
+        for (boolean b : available) if (b) expected++;
+        if (expected > 0) {
+            flushLatch = new java.util.concurrent.CountDownLatch(expected);
+            try {
+                if (sm.flush(this)) flushLatch.await(2500, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            } catch (Throwable ignored) { }
+        }
         running = false;
         sm.unregisterListener(this);
-        try { sm.flush(this); } catch (Throwable ignored) { }
         if (handler != null) {
             final Object lock = new Object();
             final boolean[] done = {false};
@@ -95,13 +110,20 @@ public final class SensorRecorder implements SensorEventListener {
         thread.quitSafely();
     }
 
+    @Override public void onFlushCompleted(Sensor sensor) {
+        java.util.concurrent.CountDownLatch l = flushLatch;
+        if (l != null) l.countDown();
+    }
+
     private void flushNow() {
-        if (out == null || buf.length() == 0) { buf.setLength(0); return; }
+        if (out == null || buf.length() == 0 || writeError != null) { buf.setLength(0); return; }
         try {
             out.write(buf.toString());
             out.flush();
         } catch (IOException e) {
             writeError = e;
+            Runnable h = errorHook;
+            if (h != null) h.run();
         }
         buf.setLength(0);
     }
