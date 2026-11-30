@@ -168,16 +168,16 @@ def check_wifi(wifi_text, scans_text, meta, rep):
     for r in srows:
         if len(r) == 6 and r[3] not in ("active", "passive", "lobby_mark"):
             rep.err(f"scans.csv: 알 수 없는 source {r[3]}")
-    active = [r for r in srows if len(r) == 6 and r[3] == "active" and r[1]]
-    if active:
-        # 능동 요청 시각 간격 점검: 120초 내 4회 이하
-        ts = sorted(int(r[1]) for r in srows if len(r) == 6 and r[3] in ("active", "lobby_mark") and r[1] and r[5] != "bucket_denied")
+    # 120초 내 능동 요청(active + lobby_mark, 버킷 거절 제외) ≤ 4회. lobby_mark 만 있는 로그도 검사한다.
+    ts = sorted(int(r[1]) for r in srows
+                if len(r) == 6 and r[3] in ("active", "lobby_mark") and r[1] and r[5] != "bucket_denied")
+    if ts:
         worst = 0
         for i, t0 in enumerate(ts):
             worst = max(worst, sum(1 for t in ts[i:] if t - t0 < 120e9))
         w["max_active_requests_in_120s"] = worst
         if worst > 4:
-            rep.err(f"scans.csv: 120초 내 능동 요청 {worst}회 (>4)")
+            rep.err(f"scans.csv: 120초 내 능동 요청(active+lobby_mark) {worst}회 (>4)")
     rep.info["wifi"] = w
 
 

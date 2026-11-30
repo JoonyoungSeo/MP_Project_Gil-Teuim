@@ -43,7 +43,13 @@ public class SessionsActivity extends BaseActivity {
     private final List<SessionEntity> items = new ArrayList<>();
     private final Set<String> checked = new HashSet<>();
     private RecyclerView list;
+    private static final String STATE_ZIP = "pending_zip";
     private File lastZip;
+
+    @Override protected void onSaveInstanceState(android.os.Bundle out) {
+        super.onSaveInstanceState(out);
+        if (lastZip != null) out.putString(STATE_ZIP, lastZip.getAbsolutePath());
+    }
 
     private final ActivityResultLauncher<String> createDoc =
             registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"), this::copyZipTo);
@@ -51,6 +57,8 @@ public class SessionsActivity extends BaseActivity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_sessions);
+        // 문서 선택기가 열린 동안 액티비티가 재생성돼도 복사할 ZIP 경로를 되살린다
+        if (b != null && b.getString(STATE_ZIP) != null) lastZip = new File(b.getString(STATE_ZIP));
         setSupportActionBar(findViewById(R.id.toolbar));
         enableUp();
         dao = AppDatabase.get(this).dao();
@@ -142,7 +150,12 @@ public class SessionsActivity extends BaseActivity {
 
     /** SAF 문서 공급자가 느릴 수 있으므로 복사도 작업 스레드에서 수행. */
     private void copyZipTo(Uri uri) {
-        if (uri == null || lastZip == null || busy) return;
+        if (uri == null) return;
+        if (lastZip == null || !lastZip.isFile()) {
+            Snackbar.make(list, "저장 실패: 복사할 ZIP 을 찾을 수 없습니다. ZIP 을 다시 만드세요.", Snackbar.LENGTH_LONG).show();
+            return;
+        }
+        if (busy) return;
         final File src = lastZip;
         setBusy(true, getString(R.string.zip_saving));
         io.execute(() -> {

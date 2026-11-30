@@ -48,7 +48,13 @@ public class DiagnosticsActivity extends BaseActivity {
     private MaterialSwitch swWake, swSensors;
     private TextInputEditText minutes;
     private Runnable pending;
+    private static final String STATE_ZIP = "pending_zip";
     private File lastZip;
+
+    @Override protected void onSaveInstanceState(android.os.Bundle out) {
+        super.onSaveInstanceState(out);
+        if (lastZip != null) out.putString(STATE_ZIP, lastZip.getAbsolutePath());
+    }
 
     private final ActivityResultLauncher<String[]> perm =
             registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> { if (pending != null) pending.run(); pending = null; });
@@ -71,6 +77,8 @@ public class DiagnosticsActivity extends BaseActivity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_diagnostics);
+        // 문서 선택기가 열린 동안 액티비티가 재생성돼도 복사할 ZIP 경로를 되살린다
+        if (b != null && b.getString(STATE_ZIP) != null) lastZip = new File(b.getString(STATE_ZIP));
         setSupportActionBar(findViewById(R.id.toolbar));
         enableUp();
         status = findViewById(R.id.diag_status);
@@ -211,7 +219,11 @@ public class DiagnosticsActivity extends BaseActivity {
     }
 
     private void copyTo(Uri uri) {
-        if (uri == null || lastZip == null) return;
+        if (uri == null) return;
+        if (lastZip == null || !lastZip.isFile()) {
+            Toast.makeText(this, "저장 실패: 복사할 ZIP 을 찾을 수 없습니다. 다시 내보내세요.", Toast.LENGTH_LONG).show();
+            return;
+        }
         try (InputStream in = new FileInputStream(lastZip); OutputStream o = getContentResolver().openOutputStream(uri)) {
             byte[] buf = new byte[1 << 16];
             int n;
