@@ -473,7 +473,7 @@ def evaluate_lobby_reid(
                 n_auto_proposed_total += 1
 
     arr_acc = (n_arrival_correct / n_true_rides) if n_true_rides > 0 else None
-    lobby_prec = (n_auto_correct / n_auto_proposed_total) if n_auto_proposed_total > 0 else 0.0
+    lobby_prec = (n_auto_correct / n_auto_proposed_total) if n_auto_proposed_total > 0 else None
     lobby_auto_rate = (n_auto_proposed_on_true / n_true_rides) if n_true_rides > 0 else None
     lobby_correct_cov = (n_auto_correct / n_true_rides) if n_true_rides > 0 else None
 
@@ -497,7 +497,7 @@ def evaluate_lobby_reid(
         "n_auto_proposed_on_true": int(n_auto_proposed_on_true),
         "n_auto_correct": int(n_auto_correct),
         "arrival_floor_accuracy": float(arr_acc) if arr_acc is not None else None,
-        "lobby_auto_precision": float(lobby_prec),
+        "lobby_auto_precision": float(lobby_prec) if lobby_prec is not None else None,
         "lobby_auto_rate": float(lobby_auto_rate) if lobby_auto_rate is not None else None,
         "lobby_correct_coverage": float(lobby_correct_cov) if lobby_correct_cov is not None else None,
     }

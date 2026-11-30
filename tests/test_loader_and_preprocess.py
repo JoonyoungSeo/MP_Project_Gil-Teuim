@@ -327,12 +327,14 @@ def test_decoder_confirmation_latency_and_binary_export_and_reid_guards(tmp_path
     r_a2 = evaluate_lobby_reid(reid_m, [s_a2], preps, {}, target_building="inha_60th")
     assert r_a2["available"] is False
 
-    # Blank start_floor must abstain (0 arrival correct, 0 auto proposals)
+    # Blank start_floor must abstain (0 arrival correct, 0 auto proposals -> undefined precision, 0% auto rate)
     ev_b = s_blank.events[0]
     pred_b = [PredictedEvent(s_blank.session_id, "elevator", ev_b.t_start_ns, ev_b.t_end_ns, 0.9, 6, ev_b.t_end_ns)]
     r_blank = evaluate_lobby_reid(reid_m, [s_blank], preps, {s_blank.session_id: pred_b}, target_building="inha_60th")
     assert r_blank["arrival_floor_accuracy"] == 0.0
     assert r_blank["n_auto_proposed_total"] == 0
+    assert r_blank["lobby_auto_rate"] == 0.0
+    assert r_blank["lobby_auto_precision"] is None
 
     # Zero-ride session with a false-positive elevator detection must still count in precision denominator!
     st_ev = s_zero.events[0]
@@ -340,6 +342,8 @@ def test_decoder_confirmation_latency_and_binary_export_and_reid_guards(tmp_path
     r_zero = evaluate_lobby_reid(reid_m, [s_zero], preps, {s_zero.session_id: fp_pred}, target_building="inha_60th")
     assert r_zero["n_auto_proposed_total"] >= 1
     assert r_zero["lobby_auto_precision"] == 0.0
+    assert r_zero["arrival_floor_accuracy"] is None
+    assert r_zero["lobby_auto_rate"] is None
 
 
 

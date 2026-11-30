@@ -483,6 +483,31 @@ def test_round8_lobby_chart_preserves_none_as_na_and_measured_zero_precision(tmp
     assert annotations.count("0.0%") == 2
     assert len(bar_calls) == 2 and all(h == 0.0 for h in bar_calls)
 
+    # Also verify the abstain (0 proposals, 1+ true rides) case: precision is None (N/A) while auto rate is 0.0%
+    annotations.clear()
+    bar_calls.clear()
+    reid_abstain = {
+        "primary_wifi_max_age_s": 15.0,
+        "with_wifi": {
+            "available": True,
+            "arrival_floor_accuracy": 0.0,
+            "lobby_auto_precision": None,
+            "lobby_auto_rate": 0.0,
+        },
+        "without_wifi": {
+            "available": True,
+            "arrival_floor_accuracy": 0.0,
+            "lobby_auto_precision": None,
+            "lobby_auto_rate": 0.0,
+        },
+    }
+    out_png2 = tmp_path / "lobby_abstain_na.png"
+    res2 = _plot_lobby_reid(reid_abstain, out_png2)
+    assert res2 == "lobby_abstain_na.png" and out_png2.is_file()
+    assert annotations.count("N/A") == 2
+    assert annotations.count("0.0%") == 4
+    assert len(bar_calls) == 4 and all(h == 0.0 for h in bar_calls)
+
 
 
 
