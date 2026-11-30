@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 3,
-    "identityHash": "b9fc41d6aac494806316a0a400857731",
+    "identityHash": "89a4ef2d569bb90a6a86b9a564be1ff8",
     "entities": [
       {
         "tableName": "building",
@@ -506,7 +506,7 @@
       },
       {
         "tableName": "lobby_fingerprint",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `buildingId` INTEGER NOT NULL, `facilityId` INTEGER NOT NULL, `floorLabel` TEXT, `lobbyName` TEXT, `apIdsCsv` TEXT, `magMedian` REAL, `magIqr` REAL, `createdWallMs` INTEGER NOT NULL)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `buildingId` INTEGER NOT NULL, `facilityId` INTEGER NOT NULL, `floorLabel` TEXT, `lobbyName` TEXT, `apIdsCsv` TEXT, `magMedian` REAL NOT NULL, `magIqr` REAL NOT NULL, `createdWallMs` INTEGER NOT NULL)",
         "fields": [
           {
             "fieldPath": "id",
@@ -544,12 +544,14 @@
           {
             "fieldPath": "magMedian",
             "columnName": "magMedian",
-            "affinity": "REAL"
+            "affinity": "REAL",
+            "notNull": true
           },
           {
             "fieldPath": "magIqr",
             "columnName": "magIqr",
-            "affinity": "REAL"
+            "affinity": "REAL",
+            "notNull": true
           },
           {
             "fieldPath": "createdWallMs",
@@ -587,7 +589,7 @@
       },
       {
         "tableName": "ride_candidate",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `candidateUid` TEXT, `sessionId` TEXT, `buildingId` INTEGER NOT NULL, `buildingName` TEXT, `predictedKind` TEXT, `confirmedKind` TEXT, `status` TEXT, `tStartNs` INTEGER NOT NULL, `tEndNs` INTEGER NOT NULL, `detectedWallMs` INTEGER NOT NULL, `confidence` REAL NOT NULL, `fromFloor` TEXT, `toFloor` TEXT, `deltaFloors` INTEGER NOT NULL, `direction` TEXT, `lobbyName` TEXT, `isNewLobby` INTEGER NOT NULL, `matchedFacilityId` INTEGER NOT NULL, `apIdsCsv` TEXT, `magMedian` REAL, `magIqr` REAL, `deltaPressureHpa` REAL, `notificationId` INTEGER NOT NULL, `eventId` TEXT)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `candidateUid` TEXT, `sessionId` TEXT, `buildingId` INTEGER NOT NULL, `buildingName` TEXT, `predictedKind` TEXT, `confirmedKind` TEXT, `status` TEXT, `tStartNs` INTEGER NOT NULL, `tEndNs` INTEGER NOT NULL, `detectedWallMs` INTEGER NOT NULL, `confidence` REAL NOT NULL, `fromFloor` TEXT, `toFloor` TEXT, `deltaFloors` INTEGER NOT NULL, `direction` TEXT, `lobbyName` TEXT, `isNewLobby` INTEGER NOT NULL, `matchedFacilityId` INTEGER NOT NULL, `apIdsCsv` TEXT, `magMedian` REAL NOT NULL, `magIqr` REAL NOT NULL, `deltaPressureHpa` REAL NOT NULL, `notificationId` INTEGER NOT NULL, `eventId` TEXT)",
         "fields": [
           {
             "fieldPath": "id",
@@ -701,17 +703,20 @@
           {
             "fieldPath": "magMedian",
             "columnName": "magMedian",
-            "affinity": "REAL"
+            "affinity": "REAL",
+            "notNull": true
           },
           {
             "fieldPath": "magIqr",
             "columnName": "magIqr",
-            "affinity": "REAL"
+            "affinity": "REAL",
+            "notNull": true
           },
           {
             "fieldPath": "deltaPressureHpa",
             "columnName": "deltaPressureHpa",
-            "affinity": "REAL"
+            "affinity": "REAL",
+            "notNull": true
           },
           {
             "fieldPath": "notificationId",
@@ -764,7 +769,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b9fc41d6aac494806316a0a400857731')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '89a4ef2d569bb90a6a86b9a564be1ff8')"
     ]
   }
 }

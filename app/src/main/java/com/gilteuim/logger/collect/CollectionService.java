@@ -482,6 +482,8 @@ public class CollectionService extends Service {
      */
     public static void recoverAborted(Context c) {
         synchronized (RECOVERY_LOCK) {
+            // 이전 알림 확인 시 events.csv 재쓰기에 실패한 세션이 있으면 우선 동기화
+            com.gilteuim.logger.detect.FacilityManager.flushDirtySessionEvents(c);
             if (AppState.collecting) return;
             AppDao dao = AppDatabase.get(c).dao();
             for (SessionEntity s : dao.recordingSessions()) {

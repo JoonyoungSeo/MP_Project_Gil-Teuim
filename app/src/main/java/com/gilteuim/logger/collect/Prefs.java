@@ -23,6 +23,7 @@ public final class Prefs {
     public static final String K_LAST_CARRY = "last_carry";
     public static final String K_DETECT_SAVE_RAW = "detect_save_raw";
     public static final String K_GEOFENCE_SIG = "geofence_sig";
+    public static final String K_DIRTY_EVENT_SESSIONS = "dirty_event_sessions";
 
     public static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);

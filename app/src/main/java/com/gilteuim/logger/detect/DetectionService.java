@@ -430,13 +430,8 @@ public class DetectionService extends Service {
             rawSession.wifiRows = wifi == null ? 0 : wifi.wifiRows;
             rawSession.scanRows = wifi == null ? 0 : wifi.scanRecords;
             String terminalStatus = rawSession.status;
-            boolean eventsOk = true;
-            try {
-                SessionFiles.writeEvents(rawFiles.dir, dao.events(rawSession.sessionId));
-            } catch (IOException e) {
-                eventsOk = false;
-                Log.w(TAG, "events.csv write failed during detection stop", e);
-            }
+            // 알림 확인 쓰기와 같은 잠금 안에서 최신 Room 이벤트 스냅샷을 직렬화해 events.csv 에 쓴다.
+            boolean eventsOk = FacilityManager.writeSessionEventsLocked(getApplicationContext(), rawSession.sessionId);
             boolean jsonOk = writeDetectSessionJson(terminalStatus, reason);
             if (!eventsOk || !jsonOk) {
                 // 필수 파일 저장 실패 시 완료 상태를 확정하지 않고 recording 으로 남겨 다음 실행 때 복구가 재시도되도록 한다.

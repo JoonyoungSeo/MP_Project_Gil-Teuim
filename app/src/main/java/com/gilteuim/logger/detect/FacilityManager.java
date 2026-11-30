@@ -30,6 +30,9 @@ import java.util.UUID;
  * 로비 지문 학습·시설 병합/이름변경/삭제·감지 세션 events.csv(source=notification) 동기화를 담당한다.
  */
 public final class FacilityManager {
+    /** DetectionService 종료 쓰기와 알림 확인 쓰기가 같은 events.csv.tmp 를 경합하지 않도록 직렬화하는 잠금. */
+    private static final Object EVENTS_FILE_LOCK = new Object();
+
     private FacilityManager() {}
 
     /**
@@ -150,7 +153,7 @@ public final class FacilityManager {
         });
 
         if (sessionToRewrite[0] != null) {
-            rewriteSessionEventsFile(dao, sessionToRewrite[0]);
+            writeSessionEventsLocked(ctx, sessionToRewrite[0]);
         }
         return result;
     }
@@ -172,7 +175,7 @@ public final class FacilityManager {
         });
 
         if (changed && sessionToRewrite[0] != null) {
-            rewriteSessionEventsFile(dao, sessionToRewrite[0]);
+            writeSessionEventsLocked(ctx, sessionToRewrite[0]);
         }
         return changed;
     }
@@ -187,40 +190,50 @@ public final class FacilityManager {
         return cf.isEmpty() || ff.isEmpty() || eqIgnoreCase(ff, cf);
     }
 
-    /** 시설 이름·층·로비 변경. */
-    public static synchronized void renameFacility(AppDao dao, long facilityId,
+    /** 시설 이름·층·로비 변경(단일 Room 트랜잭션). */
+    public static synchronized void renameFacility(AppDatabase db, long facilityId,
                                                    String newName, String newFloor, String newLobby) {
-        FacilityEntity f = dao.facility(facilityId);
-        if (f == null) return;
-        String n = clean(newName);
-        if (!n.isEmpty()) f.name = n;
-        f.floorLabel = clean(newFloor);
-        f.lobbyName = clean(newLobby);
-        f.floorsServedCsv = mergeFloorsCsv(f.floorsServedCsv, f.floorLabel, "");
-        dao.updateFacility(f);
-        dao.updateFingerprintLabels(facilityId, f.floorLabel, f.lobbyName);
+        AppDao dao = db.dao();
+        db.runInTransaction(() -> {
+            FacilityEntity f = dao.facility(facilityId);
+            if (f == null) return;
+            String n = clean(newName);
+            if (!n.isEmpty()) f.name = n;
+            f.floorLabel = clean(newFloor);
+            f.lobbyName = clean(newLobby);
+            f.floorsServedCsv = mergeFloorsCsv(f.floorsServedCsv, f.floorLabel, "");
+            dao.updateFacility(f);
+            dao.updateFingerprintLabels(facilityId, f.floorLabel, f.lobbyName);
+        });
     }
 
-    /** 두 시설 병합(source → target): 확인 횟수 합산, 층·지문·후보 이관 후 source 삭제. */
-    public static synchronized boolean mergeFacilities(AppDao dao, long targetId, long sourceId) {
+    /** 두 시설 병합(source → target)을 단일 Room 트랜잭션으로 원자적 처리한다. */
+    public static synchronized boolean mergeFacilities(AppDatabase db, long targetId, long sourceId) {
         if (targetId == sourceId) return false;
-        FacilityEntity target = dao.facility(targetId);
-        FacilityEntity source = dao.facility(sourceId);
-        if (target == null || source == null || target.buildingId != source.buildingId) return false;
+        AppDao dao = db.dao();
+        return db.runInTransaction(() -> {
+            FacilityEntity target = dao.facility(targetId);
+            FacilityEntity source = dao.facility(sourceId);
+            if (target == null || source == null || target.buildingId != source.buildingId) return false;
 
-        target.confirmCount += source.confirmCount;
-        target.lastUsedWallMs = Math.max(target.lastUsedWallMs, source.lastUsedWallMs);
-        target.floorsServedCsv = mergeFloorsCsv(target.floorsServedCsv, source.floorsServedCsv, source.floorLabel);
-        dao.updateFacility(target);
-        dao.reassignFingerprints(sourceId, targetId, target.floorLabel, target.lobbyName);
-        dao.reassignCandidateFacility(sourceId, targetId);
-        dao.deleteFacility(sourceId);
-        return true;
+            target.confirmCount += source.confirmCount;
+            target.lastUsedWallMs = Math.max(target.lastUsedWallMs, source.lastUsedWallMs);
+            target.floorsServedCsv = mergeFloorsCsv(target.floorsServedCsv, source.floorsServedCsv, source.floorLabel);
+            dao.updateFacility(target);
+            dao.reassignFingerprints(sourceId, targetId, target.floorLabel, target.lobbyName);
+            dao.reassignCandidateFacility(sourceId, targetId);
+            dao.deleteFacility(sourceId);
+            return true;
+        });
     }
 
-    public static synchronized void deleteFacility(AppDao dao, long facilityId) {
-        dao.deleteFingerprintsForFacility(facilityId);
-        dao.deleteFacility(facilityId);
+    /** 시설 및 연결 지문 삭제(단일 Room 트랜잭션). */
+    public static synchronized void deleteFacility(AppDatabase db, long facilityId) {
+        AppDao dao = db.dao();
+        db.runInTransaction(() -> {
+            dao.deleteFingerprintsForFacility(facilityId);
+            dao.deleteFacility(facilityId);
+        });
     }
 
     /** 건물에 누적된 로비 지문과 시설을 ReID 템플릿 목록으로 변환한다. */
@@ -285,14 +298,60 @@ public final class FacilityManager {
         return cand.sessionId;
     }
 
-    private static void rewriteSessionEventsFile(AppDao dao, String sessionId) {
-        SessionEntity s = dao.session(sessionId);
-        if (s == null || s.folderPath == null || s.folderPath.isEmpty()) return;
-        File dir = new File(s.folderPath);
-        if (dir.isDirectory()) {
+    /**
+     * 세션의 최신 Room 이벤트를 {@code events.csv} 에 직렬화해 원자적으로 쓴다.
+     * 쓰기에 실패하면 해당 세션 ID를 dirty 목록에 기록해 앱 재시작·내보내기 전 자동 재시도한다.
+     */
+    public static boolean writeSessionEventsLocked(Context ctx, String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) return true;
+        synchronized (EVENTS_FILE_LOCK) {
+            AppDao dao = AppDatabase.get(ctx).dao();
+            SessionEntity s = dao.session(sessionId);
+            if (s == null || s.folderPath == null || s.folderPath.isEmpty()) {
+                markSessionEventsDirty(ctx, sessionId, false);
+                return true;
+            }
+            File dir = new File(s.folderPath);
+            if (!dir.isDirectory()) {
+                markSessionEventsDirty(ctx, sessionId, false);
+                return false;
+            }
             try {
                 SessionFiles.writeEvents(dir, dao.events(sessionId));
-            } catch (IOException ignored) { }
+                markSessionEventsDirty(ctx, sessionId, false);
+                return true;
+            } catch (IOException e) {
+                markSessionEventsDirty(ctx, sessionId, true);
+                return false;
+            }
+        }
+    }
+
+    /** 이전 쓰기 실패로 events.csv 동기화가 밀린 세션인지 확인한다. */
+    public static boolean isSessionEventsDirty(Context ctx, String sessionId) {
+        if (sessionId == null || sessionId.isEmpty()) return false;
+        Set<String> dirty = com.gilteuim.logger.collect.Prefs.sp(ctx)
+                .getStringSet(com.gilteuim.logger.collect.Prefs.K_DIRTY_EVENT_SESSIONS, null);
+        return dirty != null && dirty.contains(sessionId);
+    }
+
+    /** 이전 쓰기 실패로 events.csv 동기화가 밀린 세션들을 재시도한다(앱 시작 복구 및 ZIP 내보내기 직전 호출). */
+    public static void flushDirtySessionEvents(Context ctx) {
+        Set<String> dirty = com.gilteuim.logger.collect.Prefs.sp(ctx)
+                .getStringSet(com.gilteuim.logger.collect.Prefs.K_DIRTY_EVENT_SESSIONS, null);
+        if (dirty == null || dirty.isEmpty()) return;
+        for (String sid : new ArrayList<>(dirty)) {
+            writeSessionEventsLocked(ctx, sid);
+        }
+    }
+
+    private static void markSessionEventsDirty(Context ctx, String sessionId, boolean dirty) {
+        android.content.SharedPreferences sp = com.gilteuim.logger.collect.Prefs.sp(ctx);
+        Set<String> prev = sp.getStringSet(com.gilteuim.logger.collect.Prefs.K_DIRTY_EVENT_SESSIONS, null);
+        Set<String> next = prev == null ? new LinkedHashSet<>() : new LinkedHashSet<>(prev);
+        boolean changed = dirty ? next.add(sessionId) : next.remove(sessionId);
+        if (changed) {
+            sp.edit().putStringSet(com.gilteuim.logger.collect.Prefs.K_DIRTY_EVENT_SESSIONS, next).apply();
         }
     }
 

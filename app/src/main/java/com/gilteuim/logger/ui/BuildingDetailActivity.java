@@ -197,7 +197,7 @@ public class BuildingDetailActivity extends BaseActivity {
                 .setView(box)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.save, (d, w) -> {
-                    FacilityManager.renameFacility(dao, f.id,
+                    FacilityManager.renameFacility(AppDatabase.get(this), f.id,
                             String.valueOf(nameIn.getText()),
                             String.valueOf(floorIn.getText()),
                             String.valueOf(lobbyIn.getText()));
@@ -234,7 +234,7 @@ public class BuildingDetailActivity extends BaseActivity {
                 .setTitle("'" + source.name + "' 을(를) 어느 시설로 병합할까요?")
                 .setItems(labels.toArray(new String[0]), (d, which) -> {
                     FacilityEntity target = targets.get(which);
-                    FacilityManager.mergeFacilities(dao, target.id, source.id);
+                    FacilityManager.mergeFacilities(AppDatabase.get(this), target.id, source.id);
                     refreshDetectorIfRunning();
                     Toast.makeText(this, "'" + target.name + "' 으로 병합되었습니다.", Toast.LENGTH_SHORT).show();
                     reload();
@@ -249,7 +249,7 @@ public class BuildingDetailActivity extends BaseActivity {
                 .setMessage("'" + f.name + "' 시설 기록과 연결된 로비 지문을 삭제할까요?")
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.delete, (d, w) -> {
-                    FacilityManager.deleteFacility(dao, f.id);
+                    FacilityManager.deleteFacility(AppDatabase.get(this), f.id);
                     refreshDetectorIfRunning();
                     reload();
                 })
