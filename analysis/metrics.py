@@ -294,7 +294,7 @@ def paired_session_bootstrap(
             "seed": int(seed),
             "window_pos_f1_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
             "event_pos_f1_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
-            "fp_hr_diff": {"point": 0.0, "ci_low": 0.0, "ci_high": 0.0, "excludes_zero": False},
+            "fp_hr_diff": {"point": None, "ci_low": None, "ci_high": None, "excludes_zero": False, "n_valid_draws": 0},
         }
 
     # Pre-aggregate per-session confusion counts for fast exact bootstrapping
@@ -353,22 +353,25 @@ def paired_session_bootstrap(
             f1s.append((2.0 * tp / denom) if denom > 0 else 0.0)
         return float(0.5 * (f1s[0] + f1s[1]))
 
-    def _fp_hr_from_counts(counts: np.ndarray, total_hr: float) -> float:
+    def _fp_hr_from_counts(counts: np.ndarray, total_hr: float) -> Optional[float]:
+        if total_hr <= 1e-6:
+            return None
         fp = float(counts[0, 1] + counts[1, 1])
-        return fp / total_hr if total_hr > 1e-6 else 0.0
+        return fp / total_hr
 
     # Point estimates on original sessions
     pt_win = _macro_f1_from_counts(win_counts_b.sum(axis=0)) - _macro_f1_from_counts(win_counts_a.sum(axis=0))
     pt_ev = _macro_f1_from_counts(ev_counts_b.sum(axis=0)) - _macro_f1_from_counts(ev_counts_a.sum(axis=0))
-    pt_fp = _fp_hr_from_counts(ev_counts_b.sum(axis=0), float(nr_hours.sum())) - _fp_hr_from_counts(
-        ev_counts_a.sum(axis=0), float(nr_hours.sum())
-    )
+    total_nr_hr = float(nr_hours.sum())
+    fp_a_all = _fp_hr_from_counts(ev_counts_a.sum(axis=0), total_nr_hr)
+    fp_b_all = _fp_hr_from_counts(ev_counts_b.sum(axis=0), total_nr_hr)
+    pt_fp = (fp_b_all - fp_a_all) if (fp_a_all is not None and fp_b_all is not None) else None
 
     rng = np.random.default_rng(seed)
     n_s = len(sids)
     boot_win = np.empty(n_bootstrap, dtype=np.float64)
     boot_ev = np.empty(n_bootstrap, dtype=np.float64)
-    boot_fp = np.empty(n_bootstrap, dtype=np.float64)
+    boot_fp_valid: List[float] = []
 
     for b in range(n_bootstrap):
         draw = rng.integers(0, n_s, size=n_s)
@@ -379,7 +382,11 @@ def paired_session_bootstrap(
         hr = float(nr_hours[draw].sum())
         boot_win[b] = _macro_f1_from_counts(wb) - _macro_f1_from_counts(wa)
         boot_ev[b] = _macro_f1_from_counts(eb) - _macro_f1_from_counts(ea)
-        boot_fp[b] = _fp_hr_from_counts(eb, hr) - _fp_hr_from_counts(ea, hr)
+        if hr > 1e-6:
+            fa = _fp_hr_from_counts(ea, hr)
+            fb = _fp_hr_from_counts(eb, hr)
+            if fa is not None and fb is not None:
+                boot_fp_valid.append(fb - fa)
 
     def _pack(pt: float, arr: np.ndarray) -> Dict[str, Any]:
         lo, hi = float(np.percentile(arr, 2.5)), float(np.percentile(arr, 97.5))
@@ -390,13 +397,32 @@ def paired_session_bootstrap(
             "excludes_zero": bool(lo > 0.0 or hi < 0.0),
         }
 
+    if pt_fp is not None and boot_fp_valid:
+        fp_arr = np.array(boot_fp_valid, dtype=np.float64)
+        fp_lo, fp_hi = float(np.percentile(fp_arr, 2.5)), float(np.percentile(fp_arr, 97.5))
+        fp_diff_pack: Dict[str, Any] = {
+            "point": float(pt_fp),
+            "ci_low": fp_lo,
+            "ci_high": fp_hi,
+            "excludes_zero": bool(fp_lo > 0.0 or fp_hi < 0.0),
+            "n_valid_draws": len(boot_fp_valid),
+        }
+    else:
+        fp_diff_pack = {
+            "point": None,
+            "ci_low": None,
+            "ci_high": None,
+            "excludes_zero": False,
+            "n_valid_draws": len(boot_fp_valid),
+        }
+
     return {
         "n_sessions": n_s,
         "n_bootstrap": n_bootstrap,
         "seed": int(seed),
         "window_pos_f1_diff": _pack(pt_win, boot_win),
         "event_pos_f1_diff": _pack(pt_ev, boot_ev),
-        "fp_hr_diff": _pack(pt_fp, boot_fp),
+        "fp_hr_diff": fp_diff_pack,
     }
 
 

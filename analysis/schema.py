@@ -310,8 +310,10 @@ def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
     """
     assigned: Dict[str, str] = {}
     unresolved_by_bldg: Dict[str, List[Any]] = {}
+    all_dates_by_bldg: Dict[str, set[str]] = {}
 
     for s in sessions:
+        all_dates_by_bldg.setdefault(s.building_key, set()).add(s.start_date_kst)
         role = (s.split_role or "").strip().lower()
         if role in VALID_SPLIT_ROLES:
             if s.building_key in EXTERNAL_TEST_BUILDINGS and role != "test_external":
@@ -332,7 +334,8 @@ def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
             unresolved_by_bldg.setdefault(s.building_key, []).append(s)
 
     for bldg, group in unresolved_by_bldg.items():
-        dates = sorted({s.start_date_kst for s in group})
+        # Build date->role map from the building's FULL date history (including explicitly labeled sessions)
+        dates = sorted(all_dates_by_bldg.get(bldg, set()))
         if len(dates) == 1:
             date_to_role = {dates[0]: "train"}
         elif len(dates) == 2:

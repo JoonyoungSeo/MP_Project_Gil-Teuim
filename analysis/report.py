@@ -112,9 +112,15 @@ def _plot_bootstrap_ci(results: Dict[str, Any], primary_split: str, out_path: Pa
         (axes[1], "event_pos_f1_diff", "Delta Event 2-Pos F1 (Model - Baseline)"),
     ):
         pts = [boot_map[m][key]["point"] for m in models]
-        lo = [boot_map[m][key]["point"] - boot_map[m][key]["ci_low"] for m in models]
-        hi = [boot_map[m][key]["ci_high"] - boot_map[m][key]["point"] for m in models]
-        ax.errorbar(pts, y, xerr=[lo, hi], fmt="o", color="#1d4ed8", ecolor="#64748b", elinewidth=2, capsize=4)
+        ci_lows = [boot_map[m][key]["ci_low"] for m in models]
+        ci_highs = [boot_map[m][key]["ci_high"] for m in models]
+        # Draw percentile interval [ci_low, ci_high] independently of pooled point estimate
+        # so small exploratory bootstrap counts (e.g., B=1) never produce negative xerr!
+        ax.hlines(y, ci_lows, ci_highs, colors="#64748b", linewidth=2.2, label="95% Percentile CI")
+        for yi, lo_v, hi_v in zip(y, ci_lows, ci_highs):
+            ax.plot([lo_v, lo_v], [yi - 0.12, yi + 0.12], color="#64748b", linewidth=1.6)
+            ax.plot([hi_v, hi_v], [yi - 0.12, yi + 0.12], color="#64748b", linewidth=1.6)
+        ax.scatter(pts, y, color="#1d4ed8", zorder=4, s=36, label="Pooled Estimate")
         ax.axvline(0.0, color="#ef4444", linestyle="--", linewidth=1.2, label="0 (No diff)")
         if key == "window_pos_f1_diff":
             ax.axvline(0.03, color="#16a34a", linestyle=":", linewidth=1.4, label="+0.03 (H1 threshold)")
@@ -421,10 +427,11 @@ def generate_report(
             wf = b["window_pos_f1_diff"]
             ef = b["event_pos_f1_diff"]
             fp = b["fp_hr_diff"]
+            fp_pt_str = f"{fp['point']:+.2f}" if fp.get("point") is not None else "N/A"
             lines.append(
                 f"| `{mname}` | {wf['point']:+.3f} | [{wf['ci_low']:+.3f}, {wf['ci_high']:+.3f}] | "
                 f"{'Yes' if wf['excludes_zero'] else 'No'} | {ef['point']:+.3f} | "
-                f"[{ef['ci_low']:+.3f}, {ef['ci_high']:+.3f}] | {fp['point']:+.2f} |"
+                f"[{ef['ci_low']:+.3f}, {ef['ci_high']:+.3f}] | {fp_pt_str} |"
             )
         lines.append("")
 
@@ -440,6 +447,11 @@ def generate_report(
         sd_delta = h1.get("stairs_door_fp_hr_delta")
         sd_delta_str = f"{sd_delta:+.2f}" if sd_delta is not None else "N/A (no exposure)"
         lines.append(f"- 계단/출입문 FP/hr 변화: `{sd_delta_str}` (악화 없음 `<= 0`: `{h1['checks']['stairs_door_fp_hr_no_worse']}`)")
+    elif str(results.get("external_test_status", "")).startswith("UNLOCKED"):
+        lines.append(
+            "### 사전 등록 H1 판정 결과 (외부 시험 건물 B): **`INCONCLUSIVE`**\n"
+            "- 외부 시험 잠금이 해제되었으나 평가 가능한 건물 B(`ganseok_stn`) 세션이 0개입니다."
+        )
     else:
         lines.append(
             "### 사전 등록 H1 판정 결과: **외부 시험 건물 B 잠금 중 (`LOCKED`)**\n"

@@ -328,12 +328,12 @@ def run_pipeline(
                     seed=seed,
                 )
 
-    # Preregistered H1 verdict (strictly restricted to evaluable external test building B cohort)
+    # Preregistered H1 verdict (always emitted when unlocked & external B cohort was opened, even with 0 evaluable sessions)
     h1_verdict = None
     ext_b_evaluable = [
         s for s in evaluable_sessions_by_role.get("test_external", []) if s.building_key in EXTERNAL_TEST_BUILDINGS
     ]
-    if "test_external" in ablation_splits and "full" in ablation_splits["test_external"] and ext_b_evaluable:
+    if unlock_external_test and "test_external" in ablation_splits and "full" in ablation_splits["test_external"]:
         h1_verdict = evaluate_h1_preregistration(
             n_sessions=len(ext_b_evaluable),
             base_win=ablation_splits["test_external"]["baseline"]["window"],

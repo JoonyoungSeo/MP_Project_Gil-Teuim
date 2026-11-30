@@ -228,3 +228,95 @@ def test_single_class_after_hard_negative_exclusion_does_not_crash(tmp_path: Pat
     res = run_pipeline(tmp_path / "data", tmp_path / "out", n_bootstrap=50, seed=42)
     assert res["hard_negative_analysis"]["without_hard_negatives"] is None
     assert "fewer than 2 classes" in res["hard_negative_analysis"].get("unavailable_reason", "")
+
+
+def test_round3_mixed_split_bootstrap1_plot_zero_exposure_fp_and_empty_unlocked_b(tmp_path: Path) -> None:
+    """Verify all 4 round-3 review fixes: mixed-role date history, B=1 CI plot, zero-exposure FP/hr, 0-evaluable B."""
+    from types import SimpleNamespace
+    from analysis.schema import EventRecord, PredictedEvent, SessionData, SessionQuality, WindowRecord, assign_splits
+
+    # 1. Mixed explicit/missing split_role across 3 A1 dates: day 3 (missing role) must map to test_internal!
+    fake_sessions = [
+        SimpleNamespace(session_id="a1_1", building_key="inha_60th", start_date_kst="2026-12-05", split_role="train"),
+        SimpleNamespace(session_id="a1_2", building_key="inha_60th", start_date_kst="2026-12-06", split_role="val"),
+        SimpleNamespace(session_id="a1_3", building_key="inha_60th", start_date_kst="2026-12-07", split_role=None),
+    ]
+    roles = assign_splits(fake_sessions)
+    assert roles == {"a1_1": "train", "a1_2": "val", "a1_3": "test_internal"}
+
+    # 2. Zero-exposure FP/hr bootstrap: ride-only session produces 0 non-ride hours -> fp_hr_diff is None
+    t0 = 100_000_000_000
+    s_ride_only = SessionData(
+        "s_ro", "ganseok_stn", "ganseok_stn", "ganseok_stn", "2026-12-09T10:00:00+09:00", "2026-12-09",
+        "1", "", "pocket", t0, t0 + 4_000_000_000, "completed", "test_external", {}, {},
+        [EventRecord("e1", "s_ro", t0, t0 + 4_000_000_000, "elevator", "elevator")], [], [], SessionQuality(), True,
+    )
+    ws_ro = [
+        WindowRecord("s_ro", "ganseok_stn", "test_external", 0, t0, t0 + 2_000_000_000, t0 + 1_000_000_000, 0, 200, "elevator", "elevator", "e1", False, False),
+        WindowRecord("s_ro", "ganseok_stn", "test_external", 1, t0 + 2_000_000_000, t0 + 4_000_000_000, t0 + 3_000_000_000, 200, 400, "elevator", "elevator", "e1", False, False),
+    ]
+    boot_ro = paired_session_bootstrap(
+        [s_ride_only], ws_ro, np.array([1, 1]), np.array([1, 1]), {}, {}, n_bootstrap=50, seed=42
+    )
+    assert boot_ro["fp_hr_diff"]["point"] is None
+    assert boot_ro["fp_hr_diff"]["ci_low"] is None
+    assert boot_ro["fp_hr_diff"]["n_valid_draws"] == 0
+
+    # 3 & 4. --bootstrap 1 plotting never crashes with negative xerr, AND unlocked B with ONLY aborted <2 s session
+    # returns formal `inconclusive` verdict with n_sessions=0 (never reports B as LOCKED!).
+    data_dir = tmp_path / "data_r3"
+    generate_synthetic_session(
+        data_dir, "a1_tr", "inha_60th", "2026-12-05T10:00:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2}], seed=101,
+    )
+    generate_synthetic_session(
+        data_dir, "a2_tr", "inha_univ_stn", "2026-12-05T12:00:00+09:00", "train", "pocket",
+        [{"kind": "escalator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 1}], seed=102,
+    )
+    generate_synthetic_session(
+        data_dir, "a1_va", "inha_60th", "2026-12-07T10:00:00+09:00", "val", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2}], seed=103,
+    )
+    generate_synthetic_session(
+        data_dir, "a2_va", "inha_univ_stn", "2026-12-07T12:00:00+09:00", "val", "hand_swing",
+        [{"kind": "escalator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 1}], seed=104,
+    )
+    aborted = data_dir / "b_only_aborted"
+    aborted.mkdir(parents=True)
+    (aborted / "session.json").write_text(json.dumps({
+        "schema_version": 1, "synthetic": True, "session_id": "b_only_aborted",
+        "building_id": "ganseok_stn", "building_name": "ganseok_stn", "split_role": "test_external",
+        "start_floor": "1", "start_lobby": "", "carry": "pocket",
+        "start_kst": "2026-12-09T10:00:00+09:00", "start_wall_ms": 1796500000000,
+        "start_elapsed_ns": t0, "end_elapsed_ns": t0 + 1_000_000_000, "end_status": "aborted",
+        "device": {"model": "SYNTHETIC_SM-S938N", "one_ui": "8.5"}, "sensors": [],
+        "wake_lock_used": True, "permissions": {},
+    }), encoding="utf-8")
+    (aborted / "sensors.csv").write_text(
+        f"type,t_event_ns,t_recv_ns,v0,v1,v2,v3,accuracy\n"
+        f"ACC,{t0},{t0+1000},0,0,9.81,,3\nACC,{t0+500_000_000},{t0+500_001_000},0,0,9.81,,3\n",
+        encoding="utf-8",
+    )
+    (aborted / "events.csv").write_text(
+        "event_id,t_start_ns,t_end_ns,kind,from_floor,to_floor,from_lobby,to_lobby,carry,direction,source,uncertainty_ms,revision\n",
+        encoding="utf-8",
+    )
+
+    out_l = tmp_path / "out_l_r3"
+    # Runs --bootstrap 1 on val (2 sessions) -> exercises percentile CI plot when B=1 differs from pooled point!
+    run_pipeline(data_dir, out_l, n_bootstrap=1, seed=42)
+    assert (out_l / "report.md").is_file()
+    assert (out_l / "figures" / "bootstrap_ci.png").is_file()
+
+    out_u = tmp_path / "out_u_r3"
+    res_u = run_pipeline(
+        data_dir, out_u, unlock_external_test=True,
+        freeze_manifest_path=out_l / "freeze_manifest.json", n_bootstrap=1, seed=42,
+    )
+    assert res_u["h1_preregistration_verdict"] is not None
+    assert res_u["h1_preregistration_verdict"]["verdict"] == "inconclusive"
+    assert res_u["h1_preregistration_verdict"]["n_sessions"] == 0
+    rep_txt = (out_u / "report.md").read_text(encoding="utf-8")
+    assert "INCONCLUSIVE" in rep_txt
+    assert "잠금 중 (`LOCKED`)" not in rep_txt
+
