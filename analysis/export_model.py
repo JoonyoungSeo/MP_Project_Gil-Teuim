@@ -1,11 +1,11 @@
-"""Export frozen lightweight model and Java-porting reference test vectors."""
+"""Export frozen lightweight model (logreg or gbm) and Java-porting reference test vectors."""
 
 from __future__ import annotations
 
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -21,6 +21,14 @@ def _softmax(logits: Sequence[float]) -> List[float]:
     exps = [math.exp(v - m) for v in logits]
     s = sum(exps)
     return [e / s for e in exps]
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        z = math.exp(-x)
+        return 1.0 / (1.0 + z)
+    z = math.exp(x)
+    return z / (1.0 + z)
 
 
 def export_model_bundle(
@@ -39,7 +47,7 @@ def export_model_bundle(
 
     summary = model.freeze_summary()
     model_payload: Dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "freeze_hash": freeze_hash,
         "model_name": model.config.name,
         "classifier_type": model.classifier_type,
@@ -61,16 +69,33 @@ def export_model_bundle(
             "rotation_convention": "a_world = R(q) @ a_device (Android SensorManager.getRotationMatrixFromVector)",
         },
         "classes": list(TARGET_CLASSES),
+        "fitted_classes": summary["fitted_classes"],
+        "prob_link": summary["prob_link"],
         "feature_names": summary["feature_names"],
         "impute_medians": summary["impute_medians"],
         "scaler_mean": summary["scaler_mean"],
         "scaler_std": summary["scaler_std"],
         "decoding": decoding.to_dict(),
     }
-    if "coef" in summary:
+    if model.classifier_type == "logreg":
         model_payload["coef"] = summary["coef"]
         model_payload["intercept"] = summary["intercept"]
-        model_payload["inference_formula"] = "z_j = (x_j - mean_j) / std_j; logits = coef @ z + intercept; probs = softmax(logits)"
+        if summary["prob_link"] == "sigmoid":
+            model_payload["inference_formula"] = (
+                "z_j = (x_j - mean_j) / std_j; p1 = sigmoid(coef[0] @ z + intercept[0]); "
+                "probs[fitted_classes[0]] = 1 - p1; probs[fitted_classes[1]] = p1; absent classes = 0.0"
+            )
+        else:
+            model_payload["inference_formula"] = (
+                "z_j = (x_j - mean_j) / std_j; logits = coef @ z + intercept; "
+                "map softmax(logits) into fitted_classes slots"
+            )
+    elif model.classifier_type == "gbm":
+        model_payload["gbm_state"] = summary["gbm_state"]
+        model_payload["inference_formula"] = (
+            "z_j = (x_j - mean_j) / std_j; raw = baseline_prediction + sum_trees(z); "
+            "apply sigmoid (binary) or softmax (multiclass) and map to fitted_classes slots"
+        )
 
     model_path.write_text(json.dumps(model_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -78,9 +103,8 @@ def export_model_bundle(
     picked: List[WindowRecord] = []
     by_cls: Dict[str, List[WindowRecord]] = {c: [] for c in TARGET_CLASSES}
     for w in sample_windows:
-        if w.window_idx >= 4:  # prefer windows with full 8 s history
+        if w.window_idx >= 4:
             by_cls.setdefault(w.target_class, []).append(w)
-    # Fallback if session is short
     for w in sample_windows:
         if not by_cls.get(w.target_class):
             by_cls.setdefault(w.target_class, []).append(w)
@@ -103,7 +127,6 @@ def export_model_bundle(
         horizon_end = w.end_grid_idx
         t_dec = w.t_end_ns
 
-        # Causal slice matching exact inputs consumed by feature extractor
         t_rel_s = ((prep.t_grid_ns[horizon_start:horizon_end] - prep.t_grid_ns[horizon_start]) * 1e-9).tolist()
 
         def _masked_list(sensor_key: str, arr: np.ndarray) -> List[Any]:
@@ -147,9 +170,10 @@ def export_model_bundle(
         vectors.append(vec_entry)
 
     vectors_payload = {
-        "schema_version": 1,
+        "schema_version": 2,
         "freeze_hash": freeze_hash,
         "model_name": model.config.name,
+        "classifier_type": model.classifier_type,
         "classes": list(TARGET_CLASSES),
         "feature_names": summary["feature_names"],
         "vectors": vectors,
@@ -158,42 +182,97 @@ def export_model_bundle(
     return model_path, vectors_path
 
 
-def verify_logreg_scalar_inference(model_path: Path, vectors_path: Path, atol: float = 1e-5) -> float:
-    """Pure scalar verification (mirroring Java inference) against exported reference vectors.
+def _map_raw_scores_to_probs(
+    raw_scores: Sequence[float],
+    fitted_classes: Sequence[int],
+    prob_link: str,
+    n_total_classes: int,
+) -> List[float]:
+    probs = [0.0] * n_total_classes
+    if prob_link == "constant" and fitted_classes:
+        probs[int(fitted_classes[0])] = 1.0
+    elif prob_link == "sigmoid" and len(fitted_classes) == 2:
+        p1 = _sigmoid(float(raw_scores[0]))
+        probs[int(fitted_classes[0])] = 1.0 - p1
+        probs[int(fitted_classes[1])] = p1
+    else:
+        sm = _softmax(raw_scores)
+        for c_idx, p in zip(fitted_classes, sm):
+            probs[int(c_idx)] = p
+    return probs
 
-    Returns max absolute probability error across all exported test vectors.
+
+def _eval_tree(nodes: Sequence[Dict[str, Any]], z: Sequence[float]) -> float:
+    idx = 0
+    while True:
+        nd = nodes[idx]
+        if nd["is_leaf"]:
+            return float(nd["value"])
+        fval = z[int(nd["feature_idx"])]
+        if math.isnan(fval):
+            idx = int(nd["left"]) if nd["missing_go_to_left"] else int(nd["right"])
+        elif fval <= float(nd["num_threshold"]):
+            idx = int(nd["left"])
+        else:
+            idx = int(nd["right"])
+
+
+def verify_model_scalar_inference(model_path: Path, vectors_path: Path, atol: float = 1e-5) -> Tuple[bool, Optional[float]]:
+    """Pure scalar verification (mirroring Java inference) for both `logreg` and `gbm` exports.
+
+    Returns `(verified, max_abs_prob_err)`. Never silently returns 0.0 without verifying predictions.
     """
     m = json.loads(model_path.read_text(encoding="utf-8"))
     vdoc = json.loads(vectors_path.read_text(encoding="utf-8"))
-    if m.get("classifier_type") != "logreg":
-        return 0.0
+    vectors = vdoc.get("vectors", [])
+    if not vectors:
+        return False, None
 
     medians = m["impute_medians"]
     means = m["scaler_mean"]
     stds = m["scaler_std"]
-    coef = m["coef"]
-    intercept = m["intercept"]
+    fitted_classes = m.get("fitted_classes", list(range(len(m["classes"]))))
+    prob_link = m.get("prob_link", "softmax")
+    n_total = len(m["classes"])
+    ctype = m.get("classifier_type")
 
     max_err = 0.0
-    for vec in vdoc["vectors"]:
+    for vec in vectors:
         raw_f = vec["expected"]["features"]
-        z = []
-        for j, val in enumerate(raw_f):
-            x = medians[j] if val is None else float(val)
-            z.append((x - means[j]) / stds[j])
-        logits = []
-        for c in range(len(intercept)):
-            s = float(intercept[c])
-            row = coef[c]
-            for j in range(len(z)):
-                s += float(row[j]) * z[j]
-            logits.append(s)
-        probs = _softmax(logits)
+        z = [(medians[j] if val is None else float(val) - 0.0) for j, val in enumerate(raw_f)]
+        z = [(z[j] - means[j]) / stds[j] for j in range(len(z))]
+
+        if ctype == "logreg":
+            coef = m["coef"]
+            intercept = m["intercept"]
+            raw_scores = [
+                float(intercept[r]) + sum(float(coef[r][j]) * z[j] for j in range(len(z)))
+                for r in range(len(intercept))
+            ]
+        elif ctype == "gbm":
+            gbm_state = m["gbm_state"]
+            raw_scores = [float(v) for v in gbm_state["baseline_prediction"]]
+            for iter_trees in gbm_state["trees"]:
+                for k, tree_nodes in enumerate(iter_trees):
+                    raw_scores[k] += _eval_tree(tree_nodes, z)
+        else:
+            return False, None
+
+        probs = _map_raw_scores_to_probs(raw_scores, fitted_classes, prob_link, n_total)
         exp_probs = vec["expected"]["probabilities"]
         for p, ep in zip(probs, exp_probs):
             err = abs(p - ep)
             if err > max_err:
                 max_err = err
+
     if max_err > atol:
-        raise AssertionError(f"Exported scalar inference mismatch: max_err={max_err:.3e} > {atol}")
+        raise AssertionError(f"Exported scalar inference mismatch ({ctype}): max_err={max_err:.3e} > {atol}")
+    return True, max_err
+
+
+def verify_logreg_scalar_inference(model_path: Path, vectors_path: Path, atol: float = 1e-5) -> float:
+    """Backwards-compatible wrapper returning max error (raises if unverified or > atol)."""
+    verified, max_err = verify_model_scalar_inference(model_path, vectors_path, atol=atol)
+    if not verified or max_err is None:
+        raise AssertionError("Scalar inference verification did not run.")
     return max_err

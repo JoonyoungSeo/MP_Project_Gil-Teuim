@@ -75,6 +75,7 @@ def decode_session_events(
                 cur["t_end_ns"] = w.t_end_ns
                 cur["scores"].append(sc)  # type: ignore[union-attr]
                 cur["indices"].append(i)  # type: ignore[union-attr]
+                cur["win_ends"].append(w.t_end_ns)  # type: ignore[union-attr]
             else:
                 if cur is not None:
                     raw_runs.append(cur)
@@ -85,6 +86,7 @@ def decode_session_events(
                     "t_end_ns": w.t_end_ns,
                     "scores": [sc],
                     "indices": [i],
+                    "win_ends": [w.t_end_ns],
                 }
         else:
             if cur is not None:
@@ -105,25 +107,35 @@ def decode_session_events(
             merged[-1]["t_end_ns"] = run["t_end_ns"]
             merged[-1]["scores"].extend(run["scores"])  # type: ignore[union-attr]
             merged[-1]["indices"].extend(run["indices"])  # type: ignore[union-attr]
+            merged[-1]["win_ends"].extend(run["win_ends"])  # type: ignore[union-attr]
         else:
             merged.append(run)
 
-    # Step 4: filter by min_duration_s
+    # Step 4: filter by min_duration_s and compute earliest causal confirmation timestamp
     min_dur_ns = int(round(params.min_duration_s * 1e9))
     out: List[PredictedEvent] = []
     for run in merged:
-        dur_ns = int(run["t_end_ns"]) - int(run["t_start_ns"])
+        t_start = int(run["t_start_ns"])
+        t_end = int(run["t_end_ns"])
+        dur_ns = t_end - t_start
         if dur_ns >= min_dur_ns:
             scores = run["scores"]
             indices = run["indices"]
+            win_ends: List[int] = run["win_ends"]  # type: ignore[assignment]
+            t_confirm = t_end
+            for we in win_ends:
+                if we - t_start >= min_dur_ns:
+                    t_confirm = int(we)
+                    break
             out.append(
                 PredictedEvent(
                     session_id=str(run["session_id"]),
                     kind=str(run["kind"]),
-                    t_start_ns=int(run["t_start_ns"]),
-                    t_end_ns=int(run["t_end_ns"]),
+                    t_start_ns=t_start,
+                    t_end_ns=t_end,
                     score=float(np.mean(scores)),  # type: ignore[arg-type]
                     n_windows=len(indices),        # type: ignore[arg-type]
+                    t_confirm_ns=t_confirm,
                     window_indices=list(indices),  # type: ignore[arg-type]
                 )
             )

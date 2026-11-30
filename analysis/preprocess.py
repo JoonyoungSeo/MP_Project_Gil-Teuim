@@ -94,6 +94,8 @@ def resample_stream_to_grid(
         return out, src_max
 
     t_raw = stream.t_event_ns
+    # A sample is only available to a live causal detector once it has BOTH occurred and been received.
+    t_avail = np.maximum(stream.t_event_ns, stream.t_recv_ns)
     vals = stream.values[:, :n_comp]
 
     idx_right = np.searchsorted(t_raw, t_grid_ns, side="left")
@@ -110,7 +112,7 @@ def resample_stream_to_grid(
             norms = np.linalg.norm(v_exact, axis=1, keepdims=True)
             v_exact = np.where(norms > 1e-9, v_exact / np.where(norms > 1e-9, norms, 1.0), np.nan)
         out[exact] = v_exact
-        src_max[exact] = t_raw[ir]
+        src_max[exact] = t_avail[ir]
 
     # Strict interior points between t_raw[idx_right - 1] and t_raw[idx_right]
     interp_mask = (~exact) & (idx_right > 0) & (idx_right < n_raw)
@@ -144,7 +146,8 @@ def resample_stream_to_grid(
                 vi = np.where(norms > 1e-9, vi / np.where(norms > 1e-9, norms, 1.0), np.nan)
 
             out[g_indices] = vi
-            src_max[g_indices] = tr_ok
+            # Both interpolation endpoints must have been received by decision time
+            src_max[g_indices] = np.maximum(t_avail[il_ok], t_avail[ir_ok])
 
     return out, src_max
 
@@ -157,8 +160,9 @@ def preprocess_pressure_causal(
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Causally smooth 10 Hz pressure (EMA) and project to 100 Hz grid via causal ZOH.
 
-    Strictly causal: value at grid time `t_g` uses ONLY raw pressure samples with `t_event_ns <= t_g`.
-    If no raw pressure sample arrived within the last `max_gap_ns` (0.5 s), outputs NaN (never bridges gaps).
+    Strictly causal: tracks the maximum receipt-availability timestamp across every raw sample
+    contributing to the EMA state so no sample received after decision time can leak.
+    If no raw pressure sample arrived within the last `max_gap_ns` (0.5 s), outputs NaN.
     """
     n_grid = len(t_grid_ns)
     smoothed_grid = np.full(n_grid, np.nan, dtype=np.float64)
@@ -169,23 +173,32 @@ def preprocess_pressure_causal(
         return smoothed_grid, raw_grid, src_max
 
     t_raw = stream.t_event_ns
+    t_avail = np.maximum(stream.t_event_ns, stream.t_recv_ns)
     p_raw = stream.values[:, 0].astype(np.float64)
 
     # Strictly causal EMA on raw 10 Hz stream, resetting across > max_gap_ns gaps
+    # Track cumulative availability timestamp of all samples contributing to each EMA output
     p_ema = np.full_like(p_raw, np.nan, dtype=np.float64)
+    ema_avail = np.full(len(p_raw), np.iinfo(np.int64).max, dtype=np.int64)
     state = np.nan
+    state_avail = np.iinfo(np.int64).max
     prev_t = -1
     for i in range(len(p_raw)):
         v = p_raw[i]
         ti = int(t_raw[i])
+        ai = int(t_avail[i])
         if not np.isfinite(v):
             state = np.nan
+            state_avail = np.iinfo(np.int64).max
             continue
         if not np.isfinite(state) or (prev_t >= 0 and (ti - prev_t) > max_gap_ns):
             state = v
+            state_avail = ai
         else:
             state = ema_alpha * v + (1.0 - ema_alpha) * state
+            state_avail = max(state_avail, ai)
         p_ema[i] = state
+        ema_avail[i] = state_avail
         prev_t = ti
 
     # Causal ZOH onto 100 Hz grid: latest raw sample with t_raw <= t_grid
@@ -199,7 +212,7 @@ def preprocess_pressure_causal(
         il_fresh = il[fresh]
         smoothed_grid[v_indices] = p_ema[il_fresh]
         raw_grid[v_indices] = p_raw[il_fresh]
-        src_max[v_indices] = t_raw[il_fresh]
+        src_max[v_indices] = ema_avail[il_fresh]
 
     return smoothed_grid, raw_grid, src_max
 

@@ -155,11 +155,11 @@ def evaluate_events(
 
         for ge, pe, iou in matches:
             tp_c[ge.target_class] += 1
-            # First-detection latency: time from true start to end of first window triggering event
-            # (or start of predicted event + 2 s window length if causal first trigger)
+            # First-detection latency: time from true ride start to earliest causal decoder confirmation
+            confirm_ns = pe.t_confirm_ns if pe.t_confirm_ns > 0 else pe.t_end_ns
             start_diff_s = (pe.t_start_ns - ge.t_start_ns) / 1e9
             end_diff_s = (pe.t_end_ns - ge.t_end_ns) / 1e9
-            first_latencies_s.append(max(0.0, start_diff_s + 2.0))
+            first_latencies_s.append(max(0.0, (confirm_ns - ge.t_start_ns) / 1e9))
             start_signed_err_s.append(start_diff_s)
             end_signed_err_s.append(end_diff_s)
             start_abs_err_s.append(abs(start_diff_s))
@@ -388,9 +388,17 @@ def evaluate_h1_preregistration(
     full_ev: Dict[str, Any],
     bootstrap_res: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Apply preregistered H1 decision criteria on external test building B (ganseok_stn)."""
+    """Apply preregistered H1 decision criteria on external test building B (ganseok_stn).
+
+    Enforces the preregistered B = 2000 bootstrap replicate minimum before issuing a formal
+    `supported` or `refuted` verdict; smaller exploratory counts return `exploratory_withheld`.
+    """
     ev_gt_ev = base_ev["per_class"]["elevator"]["gt_total"]
     ev_gt_es = base_ev["per_class"]["escalator"]["gt_total"]
+    n_boot = int(bootstrap_res.get("n_bootstrap", 0))
+    min_boot = int(PREREG_CRITERIA["min_bootstrap_replicates"])
+    meets_prereg_bootstrap = n_boot >= min_boot
+
     sufficient_sample = (
         n_sessions >= PREREG_CRITERIA["min_external_sessions"]
         and ev_gt_ev >= PREREG_CRITERIA["min_external_events_per_class"]
@@ -409,10 +417,13 @@ def evaluate_h1_preregistration(
         "elevator_recall_drop_le_0_05": bool(ev_rec_drop <= PREREG_CRITERIA["max_event_recall_drop"] + 1e-9),
         "escalator_recall_drop_le_0_05": bool(es_rec_drop <= PREREG_CRITERIA["max_event_recall_drop"] + 1e-9),
         "stairs_door_fp_hr_no_worse": bool(fp_hr_delta <= PREREG_CRITERIA["max_stairs_door_fp_hr_increase"] + 1e-9),
+        "prereg_bootstrap_ge_2000": bool(meets_prereg_bootstrap),
     }
 
     if not sufficient_sample:
         verdict = "inconclusive"
+    elif not meets_prereg_bootstrap:
+        verdict = "exploratory_withheld"
     elif all(checks.values()):
         verdict = "supported"
     else:
@@ -421,6 +432,9 @@ def evaluate_h1_preregistration(
     return {
         "verdict": verdict,
         "sufficient_sample": sufficient_sample,
+        "exploratory_bootstrap": not meets_prereg_bootstrap,
+        "n_bootstrap": n_boot,
+        "required_bootstrap": min_boot,
         "n_sessions": int(n_sessions),
         "gt_counts": {"elevator": int(ev_gt_ev), "escalator": int(ev_gt_es)},
         "delta_pos_f1": float(delta_f1),

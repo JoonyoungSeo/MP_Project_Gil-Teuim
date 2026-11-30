@@ -21,6 +21,7 @@ from .schema import (
     SensorStream,
     SessionData,
     SessionQuality,
+    SessionRef,
     WifiObs,
     map_kind_to_target,
     normalize_building_key,
@@ -378,61 +379,117 @@ def load_session_from_files(files: Dict[str, str], source_name: str = "") -> Ses
     )
 
 
-def _read_zip_sessions(zip_path: Path) -> List[SessionData]:
-    grouped: Dict[str, Dict[str, str]] = defaultdict(dict)
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for name in zf.namelist():
-            if name.endswith("/") or "__MACOSX" in name:
-                continue
-            parts = Path(name).parts
-            if len(parts) == 1:
-                sid = zip_path.stem
-                fname = parts[0]
-            else:
-                sid = parts[-2]
-                fname = parts[-1]
-            if fname in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv"):
-                grouped[sid][fname] = zf.read(name).decode("utf-8")
-    sessions = []
-    for sid, fmap in sorted(grouped.items()):
-        if "session.json" in fmap:
-            sessions.append(load_session_from_files(fmap, source_name=f"{zip_path.name}:{sid}"))
-    return sessions
+def _meta_to_ref(
+    meta: Dict[str, Any],
+    source_kind: str,
+    source_path: Path,
+    default_sid: str,
+    zip_prefix: Optional[str] = None,
+) -> SessionRef:
+    session_id = str(meta.get("session_id") or default_sid or "unknown_session")
+    building_id = meta.get("building_id")
+    building_name = str(meta.get("building_name") or "")
+    building_key = normalize_building_key(building_id, building_name)
+    start_kst = str(meta.get("start_kst") or "")
+    start_date_kst = parse_kst_date(start_kst, meta.get("start_wall_ms"))
+    split_role = meta.get("split_role")
+    if split_role is not None:
+        split_role = str(split_role).strip().lower() or None
+    is_synthetic = bool(meta.get("synthetic", False)) or str(
+        (meta.get("device") or {}).get("model", "")
+    ).lower().startswith("synthetic")
+    return SessionRef(
+        session_id=session_id,
+        building_id=building_id,
+        building_name=building_name,
+        building_key=building_key,
+        start_kst=start_kst,
+        start_date_kst=start_date_kst,
+        split_role=split_role,
+        is_synthetic=is_synthetic,
+        source_kind=source_kind,
+        source_path=source_path,
+        zip_prefix=zip_prefix,
+        raw_meta=meta,
+    )
 
 
-def _read_dir_session(session_dir: Path) -> SessionData:
-    fmap: Dict[str, str] = {}
-    for fname in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv"):
-        p = session_dir / fname
-        if p.is_file():
-            fmap[fname] = p.read_text(encoding="utf-8")
-    return load_session_from_files(fmap, source_name=session_dir.name)
+def discover_sessions(path: Path | str) -> List[SessionRef]:
+    """Discover sessions reading ONLY `session.json` metadata (never opening CSV payloads).
 
-
-def load_sessions(path: Path | str) -> List[SessionData]:
-    """Load one or more sessions from a session folder, ZIP archive, or parent directory."""
+    This guarantees locked external test building B recordings (`sensors.csv`, `events.csv`, etc.)
+    are never read until `verify_external_test_unlock` succeeds.
+    """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Data path not found: {p}")
 
-    found: Dict[str, SessionData] = {}
+    found: Dict[str, SessionRef] = {}
+
+    def _scan_zip(zpath: Path) -> None:
+        with zipfile.ZipFile(zpath, "r") as zf:
+            for name in sorted(zf.namelist()):
+                if name.endswith("/") or "__MACOSX" in name:
+                    continue
+                parts = Path(name).parts
+                if parts[-1] != "session.json":
+                    continue
+                prefix = "/".join(parts[:-1]) if len(parts) > 1 else ""
+                default_sid = parts[-2] if len(parts) > 1 else zpath.stem
+                meta = json.loads(zf.read(name).decode("utf-8"))
+                ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
+                found.setdefault(ref.session_id, ref)
+
     if p.is_file() and p.suffix.lower() == ".zip":
-        for s in _read_zip_sessions(p):
-            found[s.session_id] = s
+        _scan_zip(p)
     elif p.is_dir():
         if (p / "session.json").is_file():
-            s = _read_dir_session(p)
-            found[s.session_id] = s
+            meta = json.loads((p / "session.json").read_text(encoding="utf-8"))
+            ref = _meta_to_ref(meta, "dir", p, p.name)
+            found[ref.session_id] = ref
         else:
-            # Discover nested session directories and ZIP files deterministically
             for child in sorted(p.rglob("session.json")):
-                s = _read_dir_session(child.parent)
-                found[s.session_id] = s
+                meta = json.loads(child.read_text(encoding="utf-8"))
+                ref = _meta_to_ref(meta, "dir", child.parent, child.parent.name)
+                found[ref.session_id] = ref
             for zpath in sorted(p.rglob("*.zip")):
-                for s in _read_zip_sessions(zpath):
-                    found.setdefault(s.session_id, s)
+                _scan_zip(zpath)
     else:
         raise ValueError(f"Unsupported data path: {p}")
 
-    sessions = sorted(found.values(), key=lambda s: (s.building_key, s.start_date_kst, s.session_id))
-    return sessions
+    return sorted(found.values(), key=lambda r: (r.building_key, r.start_date_kst, r.session_id))
+
+
+def load_session_ref(ref: SessionRef) -> SessionData:
+    """Materialize full `SessionData` (CSVs + metadata) for a single discovered `SessionRef`."""
+    fmap: Dict[str, str] = {}
+    wanted = ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv")
+    if ref.source_kind == "dir":
+        for fname in wanted:
+            fp = ref.source_path / fname
+            if fp.is_file():
+                fmap[fname] = fp.read_text(encoding="utf-8")
+        sess = load_session_from_files(fmap, source_name=ref.source_path.name)
+    elif ref.source_kind == "zip":
+        with zipfile.ZipFile(ref.source_path, "r") as zf:
+            for name in zf.namelist():
+                if name.endswith("/") or "__MACOSX" in name:
+                    continue
+                parts = Path(name).parts
+                prefix = "/".join(parts[:-1]) if len(parts) > 1 else ""
+                fname = parts[-1]
+                if prefix == (ref.zip_prefix or "") and fname in wanted:
+                    fmap[fname] = zf.read(name).decode("utf-8")
+        sess = load_session_from_files(fmap, source_name=f"{ref.source_path.name}:{ref.session_id}")
+    else:
+        raise ValueError(f"Unknown SessionRef.source_kind: {ref.source_kind!r}")
+
+    if ref.split_role is not None:
+        sess.split_role = ref.split_role
+    return sess
+
+
+def load_sessions(path: Path | str) -> List[SessionData]:
+    """Load one or more sessions from a session folder, ZIP archive, or parent directory."""
+    refs = discover_sessions(path)
+    return [load_session_ref(r) for r in refs]

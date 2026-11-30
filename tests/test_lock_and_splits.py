@@ -52,6 +52,25 @@ def test_split_fallback_and_building_b_guard(tmp_path: Path) -> None:
     with pytest.raises(ExternalTestLockError):
         assign_splits([b_sess])
 
+    # Attempting to assign a non-B building (inha_60th) into test_external must also raise ExternalTestLockError
+    a_sess = [s for s in sessions if s.session_id == "a1_d0"][0]
+    a_sess.split_role = "test_external"
+    with pytest.raises(ExternalTestLockError):
+        assign_splits([a_sess])
+
+
+def test_locked_run_defers_building_b_csv_reads(tmp_path: Path) -> None:
+    """Corrupted CSV payloads inside locked building B must never be opened during a locked development run."""
+    data_dir = generate_full_synthetic_dataset(tmp_path / "data", seed=205)
+    # Deliberately corrupt building B's sensors.csv header
+    (data_dir / "b_ext_01" / "sensors.csv").write_text("CORRUPT_HEADER\n1,2,3\n", encoding="utf-8")
+
+    out_locked = tmp_path / "out_locked"
+    res = run_pipeline(data_dir, out_locked, n_bootstrap=50, seed=42)
+    assert "LOCKED" in res["external_test_status"]
+    assert "test_external" not in res["ablation_splits"]
+    assert (out_locked / "freeze_manifest.json").is_file()
+
 
 def test_external_test_lock_enforced_and_tamper_detected(tmp_path: Path) -> None:
     """Default run locks building B; unlock fails without matching untampered freeze_manifest.json."""

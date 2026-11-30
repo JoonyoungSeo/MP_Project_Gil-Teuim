@@ -151,10 +151,8 @@ def fit_lobby_reid_model(
     target_building: str = "inha_60th",
     wifi_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
 ) -> Optional[LobbyReIDModel]:
-    """Build floor pressure model and registered lobby fingerprints strictly from training sessions."""
+    """Build floor pressure model and registered lobby fingerprints strictly from `target_building` train sessions."""
     bldg_sessions = [s for s in train_sessions if s.building_key == target_building]
-    if not bldg_sessions:
-        bldg_sessions = list(train_sessions)
     if not bldg_sessions:
         return None
 
@@ -305,15 +303,30 @@ def evaluate_lobby_reid(
     use_wifi: bool = True,
     wifi_max_age_s: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Evaluate floor & lobby re-ID using detector-predicted ride events (replay mode)."""
+    """Evaluate floor & lobby re-ID strictly on `target_building` test sessions (detector replay mode).
+
+    - Never leaks test ride annotations into the floor reference (uses `session.start_floor` only).
+    - Scores false-positive proposals even in sessions with zero true rides.
+    - Denominator for arrival floor accuracy, lobby auto-proposal rate, and correct coverage is
+      ALL true rides (including missed, abstained, and unannotated); annotation completeness is
+      reported separately.
+    """
     eff_max_age_s = float(wifi_max_age_s) if wifi_max_age_s is not None else (
         model.wifi_max_age_s if model is not None else DEFAULT_WIFI_MAX_AGE_S
     )
-    if model is None:
+    bldg_sessions = [s for s in test_sessions if s.building_key == target_building]
+    if model is None or not bldg_sessions:
+        reason = (
+            f"No registered {target_building} templates in training split."
+            if model is None
+            else f"No {target_building} sessions in internal test split."
+        )
         return {
             "available": False,
+            "unavailable_reason": reason,
             "use_wifi": use_wifi,
             "wifi_max_age_s": eff_max_age_s,
+            "target_building": target_building,
             "n_true_rides": 0,
             "arrival_floor_accuracy": None,
             "lobby_auto_precision": None,
@@ -321,16 +334,12 @@ def evaluate_lobby_reid(
             "lobby_correct_coverage": None,
         }
 
-    bldg_sessions = [s for s in test_sessions if s.building_key == target_building]
-    if not bldg_sessions:
-        bldg_sessions = list(test_sessions)
-
     n_true_rides = 0
     n_true_with_arrival_gt = 0
     n_arrival_correct = 0
     n_true_with_lobby_gt = 0
-    n_auto_proposed_total = 0       # includes false/duplicate proposals on FP events
-    n_auto_proposed_on_true = 0     # matched true rides receiving an auto proposal
+    n_auto_proposed_total = 0       # includes false/duplicate proposals on FP events (incl. 0-ride sessions)
+    n_auto_proposed_on_true = 0     # matched true rides receiving an auto proposal (regardless of annotation)
     n_auto_correct = 0
     n_fresh_wifi_hits = 0
     n_abstained = 0
@@ -341,13 +350,11 @@ def evaluate_lobby_reid(
         if prep is None:
             continue
         gt_rides = [e for e in s.events if e.target_class in POSITIVE_CLASSES]
-        if not gt_rides:
-            continue
 
-        # Session baseline pressure at start_floor (first 3 s)
+        # Session baseline pressure at session-provided start_floor ONLY (never peek at test event annotations!)
         t0 = int(prep.t_grid_ns[0]) if len(prep.t_grid_ns) > 0 else s.start_elapsed_ns
         p_session_ref = _slice_prs_median(prep, t0, t0 + PRS_STABLE_NS, t0 + PRS_STABLE_NS)
-        ref_floor = s.start_floor or gt_rides[0].from_floor
+        ref_floor = (s.start_floor or "").strip() or None
 
         preds = preds_by_session.get(s.session_id, [])
         matches, missed, fps = match_events_1to1(s.events, preds, iou_threshold=0.5)
@@ -365,10 +372,18 @@ def evaluate_lobby_reid(
             p_start = _slice_prs_median(prep, pe.t_start_ns - PRS_STABLE_NS, pe.t_start_ns, pe.t_start_ns)
             p_end = _slice_prs_median(prep, pe.t_end_ns, pe.t_end_ns + PRS_STABLE_NS, pe.t_end_ns + PRS_STABLE_NS)
 
-            pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start) or ref_floor
-            pred_to_floor = _predict_floor_from_delta_p(model, pred_from_floor, p_start, p_end)
+            if ref_floor is not None:
+                pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start)
+                pred_to_floor = (
+                    _predict_floor_from_delta_p(model, pred_from_floor, p_start, p_end)
+                    if pred_from_floor is not None
+                    else None
+                )
+            else:
+                pred_from_floor = None
+                pred_to_floor = None
 
-            if ge.to_floor and pred_to_floor == ge.to_floor:
+            if ge.to_floor and pred_to_floor is not None and pred_to_floor == ge.to_floor:
                 n_arrival_correct += 1
 
             fresh_aps = (
@@ -380,23 +395,30 @@ def evaluate_lobby_reid(
                 n_fresh_wifi_hits += 1
             mag_feat = _extract_pre_ride_mag(prep, pe.t_start_ns)
 
-            pred_lobby, score, margin = _score_lobby_candidates(
-                model, pred_from_floor, fresh_aps, mag_feat, use_wifi=use_wifi
-            )
-            auto_ok = (pred_lobby is not None) and (score >= model.min_score) and (margin >= model.min_margin)
+            if pred_from_floor is not None:
+                pred_lobby, score, margin = _score_lobby_candidates(
+                    model, pred_from_floor, fresh_aps, mag_feat, use_wifi=use_wifi
+                )
+                auto_ok = (pred_lobby is not None) and (score >= model.min_score) and (margin >= model.min_margin)
+            else:
+                pred_lobby, auto_ok = None, False
+
             if auto_ok:
                 n_auto_proposed_total += 1
-                if ge.from_lobby:
-                    n_auto_proposed_on_true += 1
-                    if pred_lobby == ge.from_lobby and pred_from_floor == ge.from_floor:
-                        n_auto_correct += 1
+                n_auto_proposed_on_true += 1
+                if ge.from_lobby and pred_lobby == ge.from_lobby and pred_from_floor == ge.from_floor:
+                    n_auto_correct += 1
             else:
                 n_abstained += 1
 
-        # False positive events that trigger an auto-proposal penalize precision!
+        # False positive events (including in zero-ride sessions!) penalize precision when auto-proposed
         for pe in fps:
+            if ref_floor is None:
+                continue
             p_start = _slice_prs_median(prep, pe.t_start_ns - PRS_STABLE_NS, pe.t_start_ns, pe.t_start_ns)
-            pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start) or ref_floor
+            pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start)
+            if pred_from_floor is None:
+                continue
             fresh_aps = (
                 set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns, max_age_s=eff_max_age_s).keys())
                 if use_wifi
@@ -409,23 +431,29 @@ def evaluate_lobby_reid(
             if (pred_lobby is not None) and (score >= model.min_score) and (margin >= model.min_margin):
                 n_auto_proposed_total += 1
 
-    arr_acc = (n_arrival_correct / n_true_with_arrival_gt) if n_true_with_arrival_gt > 0 else None
+    arr_acc = (n_arrival_correct / n_true_rides) if n_true_rides > 0 else None
     lobby_prec = (n_auto_correct / n_auto_proposed_total) if n_auto_proposed_total > 0 else 0.0
-    lobby_auto_rate = (n_auto_proposed_on_true / n_true_with_lobby_gt) if n_true_with_lobby_gt > 0 else None
-    lobby_correct_cov = (n_auto_correct / n_true_with_lobby_gt) if n_true_with_lobby_gt > 0 else None
+    lobby_auto_rate = (n_auto_proposed_on_true / n_true_rides) if n_true_rides > 0 else None
+    lobby_correct_cov = (n_auto_correct / n_true_rides) if n_true_rides > 0 else None
 
     return {
-        "available": n_true_rides > 0,
+        "available": (n_true_rides > 0) or (n_auto_proposed_total > 0),
         "use_wifi": use_wifi,
         "wifi_max_age_s": eff_max_age_s,
         "target_building": target_building,
         "hpa_per_floor": round(model.hpa_per_floor, 4),
         "n_registered_lobbies": len(model.templates),
+        "n_sessions_evaluated": len(bldg_sessions),
         "n_true_rides": int(n_true_rides),
+        "n_true_with_arrival_gt": int(n_true_with_arrival_gt),
+        "n_true_with_lobby_gt": int(n_true_with_lobby_gt),
+        "arrival_gt_completeness": float(n_true_with_arrival_gt / n_true_rides) if n_true_rides > 0 else None,
+        "lobby_gt_completeness": float(n_true_with_lobby_gt / n_true_rides) if n_true_rides > 0 else None,
         "n_missed_rides": int(n_missed_rides),
         "n_abstained": int(n_abstained),
         "n_fresh_wifi_hits": int(n_fresh_wifi_hits),
         "n_auto_proposed_total": int(n_auto_proposed_total),
+        "n_auto_proposed_on_true": int(n_auto_proposed_on_true),
         "n_auto_correct": int(n_auto_correct),
         "arrival_floor_accuracy": float(arr_acc) if arr_acc is not None else None,
         "lobby_auto_precision": float(lobby_prec),

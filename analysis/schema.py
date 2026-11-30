@@ -58,12 +58,15 @@ BUILDING_ALIASES: Dict[str, str] = {
     "간석역": "ganseok_stn",
 }
 
+PREREG_BOOTSTRAP_REPLICATES = 2000
+
 PREREG_CRITERIA: Dict[str, float] = {
     "min_delta_pos_f1": 0.03,
     "max_event_recall_drop": 0.05,
     "max_stairs_door_fp_hr_increase": 0.0,
     "min_external_sessions": 2,
     "min_external_events_per_class": 5,
+    "min_bootstrap_replicates": PREREG_BOOTSTRAP_REPLICATES,
 }
 
 
@@ -256,6 +259,24 @@ class WindowRecord:
 
 
 @dataclass
+class SessionRef:
+    """Lightweight session descriptor loaded strictly from `session.json` without opening sensor/event CSVs."""
+
+    session_id: str
+    building_id: Any
+    building_name: str
+    building_key: str
+    start_kst: str
+    start_date_kst: str
+    split_role: Optional[str]
+    is_synthetic: bool
+    source_kind: str        # "dir" or "zip"
+    source_path: Path       # session dir or .zip archive path
+    zip_prefix: Optional[str] = None
+    raw_meta: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class PredictedEvent:
     session_id: str
     kind: str  # 'elevator' or 'escalator'
@@ -263,11 +284,17 @@ class PredictedEvent:
     t_end_ns: int
     score: float
     n_windows: int
+    t_confirm_ns: int = 0   # Earliest decision timestamp when min_duration_s is satisfied
     window_indices: List[int] = field(default_factory=list)
 
 
-def assign_splits(sessions: Sequence[SessionData]) -> Dict[str, str]:
+def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
     """Assign split_role per session (session-level split BEFORE windowing).
+
+    Accepts `SessionRef` or `SessionData`.
+    Enforces strict bidirectional isolation for external test building B (`ganseok_stn`):
+    - `ganseok_stn` cannot be assigned to `train`/`val`/`test_internal`.
+    - Non-B buildings cannot be assigned to `test_external`.
 
     Priority:
     1. Explicit session.json `split_role` if valid (`train`, `val`, `test_internal`, `test_external`).
@@ -280,7 +307,7 @@ def assign_splits(sessions: Sequence[SessionData]) -> Dict[str, str]:
          * >=4     -> earliest n-2 dates train, second-to-last val, last test_internal
     """
     assigned: Dict[str, str] = {}
-    unresolved_by_bldg: Dict[str, List[SessionData]] = {}
+    unresolved_by_bldg: Dict[str, List[Any]] = {}
 
     for s in sessions:
         role = (s.split_role or "").strip().lower()
@@ -289,6 +316,12 @@ def assign_splits(sessions: Sequence[SessionData]) -> Dict[str, str]:
                 raise ExternalTestLockError(
                     f"Session {s.session_id} belongs to external test building "
                     f"{s.building_key!r} and cannot be assigned split_role={role!r}."
+                )
+            if role == "test_external" and s.building_key not in EXTERNAL_TEST_BUILDINGS:
+                raise ExternalTestLockError(
+                    f"Session {s.session_id} belongs to non-external building "
+                    f"{s.building_key!r} and cannot be assigned split_role='test_external' "
+                    f"(external cohort is strictly restricted to {sorted(EXTERNAL_TEST_BUILDINGS)})."
                 )
             assigned[s.session_id] = role
         elif s.building_key in EXTERNAL_TEST_BUILDINGS:

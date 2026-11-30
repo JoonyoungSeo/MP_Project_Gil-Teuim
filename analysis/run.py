@@ -11,9 +11,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .decoding import DecodingParams, decode_all_sessions, tune_decoding_params_on_val
-from .export_model import export_model_bundle, verify_logreg_scalar_inference
+from .export_model import export_model_bundle, verify_model_scalar_inference
 from .features import FeatureConfig, extract_feature_matrix, get_ablation_configs
-from .loader import load_sessions
+from .loader import discover_sessions, load_session_ref
 from .metrics import (
     evaluate_events,
     evaluate_h1_preregistration,
@@ -25,6 +25,7 @@ from .preprocess import preprocess_session
 from .reid import DEFAULT_WIFI_MAX_AGE_S, evaluate_lobby_reid_suite
 from .report import generate_report
 from .schema import (
+    EXTERNAL_TEST_BUILDINGS,
     HARD_NEGATIVE_KINDS,
     KST,
     POSITIVE_CLASSES,
@@ -34,6 +35,7 @@ from .schema import (
     PreprocessedSession,
     PredictedEvent,
     SessionData,
+    SessionRef,
     WindowRecord,
     assign_splits,
     compute_freeze_hash,
@@ -98,41 +100,50 @@ def run_pipeline(
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    sessions = load_sessions(data_path)
-    if not sessions:
+    # Step 1: Discover session.json metadata ONLY; defer reading building B CSVs until unlock succeeds!
+    refs = discover_sessions(data_path)
+    if not refs:
         raise ValueError(f"No sessions found at {data_path}")
 
-    assign_splits(sessions)
+    assign_splits(refs)
+    refs_by_role: Dict[str, List[SessionRef]] = {
+        "train": [],
+        "val": [],
+        "test_internal": [],
+        "test_external": [],
+    }
+    for r in refs:
+        role = r.split_role or "train"
+        refs_by_role.setdefault(role, []).append(r)
+
+    if not refs_by_role["train"]:
+        raise ValueError("No 'train' sessions found after splitting.")
+
+    # Sanity check: zero session overlap across splits
+    seen_sids: set[str] = set()
+    for role in ("train", "val", "test_internal", "test_external"):
+        role_sids = {r.session_id for r in refs_by_role[role]}
+        overlap = seen_sids & role_sids
+        if overlap:
+            raise RuntimeError(f"Session leakage detected across splits: {overlap}")
+        seen_sids |= role_sids
+
+    # Materialize ONLY development splits (train/val/test_internal); NEVER open test_external CSVs yet!
+    dev_roles = ("train", "val", "test_internal")
     by_role: Dict[str, List[SessionData]] = {
         "train": [],
         "val": [],
         "test_internal": [],
         "test_external": [],
     }
-    for s in sessions:
-        role = s.split_role or "train"
-        by_role.setdefault(role, []).append(s)
-
-    if not by_role["train"]:
-        raise ValueError("No 'train' sessions found after splitting.")
-
-    # Never preprocess external test sessions until the freeze hash lock is verified!
-    dev_roles = ("train", "val", "test_internal")
     prep_by_sid: Dict[str, PreprocessedSession] = {}
     win_by_role: Dict[str, List[WindowRecord]] = {}
     for role in dev_roles:
-        for s in by_role[role]:
+        for ref in refs_by_role[role]:
+            s = load_session_ref(ref)
+            by_role[role].append(s)
             prep_by_sid[s.session_id] = preprocess_session(s)
         win_by_role[role] = _collect_windows(by_role[role], prep_by_sid)
-
-    # Sanity check: zero session overlap across splits
-    seen_sids: set[str] = set()
-    for role in ("train", "val", "test_internal", "test_external"):
-        role_sids = {s.session_id for s in by_role[role]}
-        overlap = seen_sids & role_sids
-        if overlap:
-            raise RuntimeError(f"Session leakage detected across splits: {overlap}")
-        seen_sids |= role_sids
 
     configs = get_ablation_configs(full_factorial=full_factorial)
     trained_models: Dict[str, TrainedClassifier] = {}
@@ -199,14 +210,19 @@ def run_pipeline(
         )
         manifest.save(out_path / "freeze_manifest.json")
         external_status = (
-            f"LOCKED ({len(by_role['test_external'])} external sessions excluded; freeze_manifest.json saved)"
-            if by_role["test_external"]
+            f"LOCKED ({len(refs_by_role['test_external'])} external sessions deferred & excluded; freeze_manifest.json saved)"
+            if refs_by_role["test_external"]
             else "LOCKED (no external test sessions present; freeze_manifest.json saved)"
         )
         eval_roles = [r for r in ("val", "test_internal") if by_role[r]]
     else:
         assert verified_manifest is not None
-        for s in by_role["test_external"]:
+        # Only now open and preprocess external test building B recordings (strictly filtered to EXTERNAL_TEST_BUILDINGS)
+        for ref in refs_by_role["test_external"]:
+            if ref.building_key not in EXTERNAL_TEST_BUILDINGS:
+                continue
+            s = load_session_ref(ref)
+            by_role["test_external"].append(s)
             prep_by_sid[s.session_id] = preprocess_session(s)
         win_by_role["test_external"] = _collect_windows(by_role["test_external"], prep_by_sid)
         external_status = (
@@ -255,11 +271,12 @@ def run_pipeline(
                     seed=seed,
                 )
 
-    # Preregistered H1 verdict (only when test_external is unlocked & present)
+    # Preregistered H1 verdict (strictly restricted to external test building B cohort)
     h1_verdict = None
-    if "test_external" in ablation_splits and "full" in ablation_splits["test_external"]:
+    ext_b_sessions = [s for s in by_role["test_external"] if s.building_key in EXTERNAL_TEST_BUILDINGS]
+    if "test_external" in ablation_splits and "full" in ablation_splits["test_external"] and ext_b_sessions:
         h1_verdict = evaluate_h1_preregistration(
-            n_sessions=len(by_role["test_external"]),
+            n_sessions=len(ext_b_sessions),
             base_win=ablation_splits["test_external"]["baseline"]["window"],
             full_win=ablation_splits["test_external"]["full"]["window"],
             base_ev=ablation_splits["test_external"]["baseline"]["event"],
@@ -305,20 +322,12 @@ def run_pipeline(
         else:
             hard_negative_analysis["without_hard_negatives"] = None
 
-    # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification on A1 (inha_60th)
-    reid_eval_role = "test_internal" if by_role["test_internal"] else ("val" if by_role["val"] else "train")
-    reid_preds = full_preds_by_split.get(reid_eval_role)
-    if reid_preds is None:
-        _, _, reid_preds = _evaluate_split_for_model(
-            trained_models["full"],
-            decoding_by_model["full"],
-            by_role[reid_eval_role],
-            prep_by_sid,
-            win_by_role[reid_eval_role],
-        )
+    # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification strictly on A1 (inha_60th) test_internal
+    reid_eval_role = "test_internal"
+    reid_preds = full_preds_by_split.get(reid_eval_role, {})
     lobby_reid = evaluate_lobby_reid_suite(
         train_sessions=by_role["train"],
-        test_sessions=by_role[reid_eval_role],
+        test_sessions=by_role["test_internal"],
         prep_by_session=prep_by_sid,
         preds_by_session=reid_preds,
         target_building="inha_60th",
@@ -336,26 +345,29 @@ def run_pipeline(
         sample_windows=sample_windows,
         out_dir=out_path,
     )
-    scalar_err = verify_logreg_scalar_inference(model_path, vectors_path)
+    scalar_verified, scalar_err = verify_model_scalar_inference(model_path, vectors_path)
 
-    # Summarize splits and sensor quality (excluding external B details when locked)
+    # Summarize splits and sensor quality (excluding external B payloads when locked)
     visible_roles = ("train", "val", "test_internal", "test_external") if unlock_external_test else ("train", "val", "test_internal")
     split_summary: Dict[str, Any] = {}
     for role in ("train", "val", "test_internal", "test_external"):
-        rs = by_role[role]
-        if not rs:
-            continue
         if role == "test_external" and not unlock_external_test:
+            r_refs = refs_by_role[role]
+            if not r_refs:
+                continue
             split_summary[role] = {
-                "n_sessions": len(rs),
-                "buildings": sorted({s.building_key for s in rs}),
+                "n_sessions": len(r_refs),
+                "buildings": sorted({r.building_key for r in r_refs}),
                 "n_windows": 0,
                 "ev_events": 0,
                 "es_events": 0,
                 "non_ride_hours": 0.0,
-                "any_synthetic": any(s.is_synthetic for s in rs),
+                "any_synthetic": any(r.is_synthetic for r in r_refs),
                 "locked": True,
             }
+            continue
+        rs = by_role[role]
+        if not rs:
             continue
         ws = win_by_role.get(role, [])
         ev_cnt = sum(1 for s in rs for e in s.events if e.target_class == "elevator")
@@ -373,8 +385,10 @@ def run_pipeline(
         }
 
     session_quality_rows: List[Dict[str, Any]] = []
+    loaded_sessions: List[SessionData] = []
     for role in visible_roles:
         for s in by_role[role]:
+            loaded_sessions.append(s)
             st = s.quality.sensor_stats
             max_gaps = [v["max_gap_ms"] for v in st.values() if v.get("max_gap_ms") is not None]
             gaps_500 = sum(int(v.get("gaps_over_500ms", 0)) for v in st.values())
@@ -390,7 +404,7 @@ def run_pipeline(
             })
 
     results: Dict[str, Any] = {
-        "is_synthetic_run": any(s.is_synthetic for s in sessions),
+        "is_synthetic_run": any(r.is_synthetic for r in refs),
         "classifier_type": classifier_type,
         "full_factorial": full_factorial,
         "freeze_hash": freeze_hash,
@@ -406,13 +420,14 @@ def run_pipeline(
         "model_export": {
             "model_path": model_path.name,
             "vectors_path": vectors_path.name,
-            "scalar_verification_max_err": float(f"{scalar_err:.3e}"),
+            "scalar_verification_ran": bool(scalar_verified),
+            "scalar_verification_max_err": float(f"{scalar_err:.3e}") if scalar_err is not None else None,
         },
     }
 
     (out_path / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    sessions_by_id = {s.session_id: s for s in sessions}
+    sessions_by_id = {s.session_id: s for s in loaded_sessions}
     report_path = generate_report(results, sessions_by_id, prep_by_sid, full_preds_by_split, out_path)
     results["report_path"] = str(report_path)
     return results

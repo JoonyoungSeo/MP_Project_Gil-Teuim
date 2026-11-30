@@ -33,7 +33,21 @@ def test_full_pipeline_e2e_locked_then_unlocked(tmp_path: Path) -> None:
     )
     assert max_err < 1e-5
 
-    # Step 2: Unlocked run on external test building B using frozen manifest
+    # Step 2a: Exploratory bootstrap (< 2000) must withhold formal H1 verdict
+    res_exp = run_pipeline(
+        data_path=data_dir,
+        out_dir=tmp_path / "out_unlocked_exploratory",
+        classifier_type="logreg",
+        full_factorial=False,
+        unlock_external_test=True,
+        freeze_manifest_path=out_locked / "freeze_manifest.json",
+        n_bootstrap=50,
+        seed=42,
+    )
+    assert res_exp["h1_preregistration_verdict"]["verdict"] == "exploratory_withheld"
+    assert res_exp["h1_preregistration_verdict"]["exploratory_bootstrap"] is True
+
+    # Step 2b: Formal unlocked run on external test building B using preregistered B=2000 bootstrap
     res = run_pipeline(
         data_path=data_dir,
         out_dir=out_unlocked,
@@ -41,7 +55,7 @@ def test_full_pipeline_e2e_locked_then_unlocked(tmp_path: Path) -> None:
         full_factorial=False,
         unlock_external_test=True,
         freeze_manifest_path=out_locked / "freeze_manifest.json",
-        n_bootstrap=300,
+        n_bootstrap=2000,
         seed=42,
     )
 
@@ -97,11 +111,23 @@ def test_full_pipeline_e2e_locked_then_unlocked(tmp_path: Path) -> None:
 
 
 def test_full_factorial_and_gbm_options(tmp_path: Path) -> None:
-    """Verify --full-factorial (8 models) and --classifier gbm work end-to-end."""
+    """Verify --full-factorial (8 models), --classifier gbm freeze hash & scalar tree verification."""
     data_dir = generate_full_synthetic_dataset(tmp_path / "synth_data", seed=123)
     res_fac = run_pipeline(data_dir, tmp_path / "out_fac", full_factorial=True, n_bootstrap=50)
     assert len(res_fac["model_names"]) == 8
 
-    res_gbm = run_pipeline(data_dir, tmp_path / "out_gbm", classifier_type="gbm", n_bootstrap=50)
+    out_gbm = tmp_path / "out_gbm"
+    res_gbm = run_pipeline(data_dir, out_gbm, classifier_type="gbm", n_bootstrap=50)
     assert res_gbm["classifier_type"] == "gbm"
     assert res_gbm["ablation_splits"]["test_internal"]["full"]["window"]["two_pos_macro_f1"] > 0.70
+    assert res_gbm["model_export"]["scalar_verification_ran"] is True
+    assert res_gbm["model_export"]["scalar_verification_max_err"] < 1e-5
+    gbm_export = json.loads((out_gbm / "model_export.json").read_text(encoding="utf-8"))
+    assert "gbm_state" in gbm_export and len(gbm_export["gbm_state"]["trees"]) > 0
+
+    # Changing a training label must change GBM freeze_hash (proving fitted trees are included in the freeze!)
+    ev_path = data_dir / "a1_train_01" / "events.csv"
+    orig_txt = ev_path.read_text(encoding="utf-8")
+    ev_path.write_text(orig_txt.replace(",elevator,", ",stairs,", 1), encoding="utf-8")
+    res_gbm2 = run_pipeline(data_dir, tmp_path / "out_gbm_mut", classifier_type="gbm", n_bootstrap=50)
+    assert res_gbm2["freeze_hash"] != res_gbm["freeze_hash"]

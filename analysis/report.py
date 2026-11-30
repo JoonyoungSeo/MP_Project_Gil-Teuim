@@ -422,6 +422,7 @@ def generate_report(
     if h1:
         lines.append(f"### 사전 등록 H1 판정 결과 (외부 시험 건물 B): **`{h1['verdict'].upper()}`**")
         lines.append(f"- 표본 충분 여부: `{h1['sufficient_sample']}` (세션 {h1['n_sessions']}개, EV {h1['gt_counts']['elevator']}회, ES {h1['gt_counts']['escalator']}회)")
+        lines.append(f"- 부트스트랩 반복 수: `{h1.get('n_bootstrap')}` (사전 등록 최소 `{h1.get('required_bootstrap', 2000)}`, 충족: `{not h1.get('exploratory_bootstrap', False)}`)")
         lines.append(f"- Δ 두 양성 평균 F1: `{h1['delta_pos_f1']:+.4f}` (기준 `>= +0.03`: `{h1['checks']['delta_pos_f1_ge_0_03']}`)")
         lines.append(f"- 부트스트랩 95% CI: `[{h1['bootstrap_ci_low']:+.4f}, {h1['bootstrap_ci_high']:+.4f}]` (0 미포함 양수: `{h1['checks']['bootstrap_ci_excludes_zero_positive']}`)")
         lines.append(f"- 엘리베이터 사건 재현율 하락: `{h1['elevator_recall_drop']:+.4f}` (기준 `<= 0.05`: `{h1['checks']['elevator_recall_drop_le_0_05']}`)")

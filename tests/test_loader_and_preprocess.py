@@ -189,3 +189,157 @@ def test_wifi_reid_causality_dualband_and_empty_wifi(tmp_path: Path) -> None:
     assert loaded[0].scans == []
 
 
+def test_receipt_time_cutoff_enforced_in_preprocess(tmp_path: Path) -> None:
+    """A sample measured before t_decision but received AFTER t_decision must not leak into features."""
+    sched = [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 8.0, "direction": "up", "delta_floors": 2}]
+    sdir = generate_synthetic_session(
+        tmp_path,
+        session_id="sess_recv_cutoff",
+        building_key="inha_60th",
+        start_kst="2026-12-05T10:00:00+09:00",
+        split_role="train",
+        carry="pocket",
+        schedule=sched,
+        seed=19,
+    )
+    sess = load_sessions(sdir)[0]
+    prep0 = preprocess_session(sess)
+    wins0 = build_session_windows(sess, prep0)
+    w = wins0[6]
+    t_dec = w.t_end_ns
+
+    # Delay receipt of the last ACC sample strictly BEFORE t_dec so t_event < t_dec < t_recv
+    acc = sess.sensors["ACC"]
+    before_idx = int(np.flatnonzero(acc.t_event_ns <= t_dec)[-1])
+    acc.t_recv_ns[before_idx] = t_dec + 50_000_000  # delivered 50 ms AFTER decision time
+    acc.values[before_idx] = np.array([500.0, 500.0, 500.0])
+
+    prep1 = preprocess_session(sess)
+    # Grid samples that depend on `before_idx` must have src_max_ns > t_dec and therefore be masked out
+    cfg = FeatureConfig("full", use_gravity=True, use_pressure=True, use_context_8s=True)
+    feats1 = extract_window_features(prep1, w, cfg)
+    # If the late-delivered +500 m/s^2 sample had leaked, acc_mag_max/range would explode > 500
+    assert np.isfinite(feats1[0])
+    assert feats1[3] < 50.0  # acc_mag_range unaffected by late-received sample
+
+
+def test_decoder_confirmation_latency_and_binary_export_and_reid_guards(tmp_path: Path) -> None:
+    """Verify decoder t_confirm_ns latency, binary logreg sigmoid export, untuned no-val, and re-ID cohort rules."""
+    from analysis.decoding import DecodingParams, decode_session_events
+    from analysis.export_model import export_model_bundle, verify_model_scalar_inference
+    from analysis.metrics import evaluate_events
+    from analysis.models import fit_and_tune_classifier
+    from analysis.reid import evaluate_lobby_reid, fit_lobby_reid_model
+    from analysis.schema import EventRecord, PredictedEvent, WindowRecord
+
+    # 1. Decoder confirmation latency: 3 windows of 2 s with min_duration_s = 6.0 s -> confirms at 6.0 s!
+    t0 = 100_000_000_000
+    ws = [
+        WindowRecord("s1", "inha_60th", "val", i, t0 + i * 2_000_000_000, t0 + (i + 1) * 2_000_000_000,
+                     t0 + (2 * i + 1) * 1_000_000_000, i * 200, (i + 1) * 200, "elevator", "elevator", "e1", False, False)
+        for i in range(4)
+    ]
+    probs = np.array([[0.05, 0.90, 0.05]] * 4, dtype=np.float64)
+    dec = decode_session_events(ws, probs, DecodingParams(0.5, 0.5, min_duration_s=6.0, max_merge_gap_s=2.0))
+    assert len(dec) == 1
+    assert dec[0].t_confirm_ns == t0 + 6_000_000_000
+
+    # Gap-merged event [0,2] + gap[2,4] + [4,6] with min_duration_s=6.0 -> confirms at 6.0 s
+    probs_gap = np.array([
+        [0.05, 0.90, 0.05],
+        [0.90, 0.05, 0.05],
+        [0.05, 0.90, 0.05],
+        [0.90, 0.05, 0.05],
+    ], dtype=np.float64)
+    dec_gap = decode_session_events(ws, probs_gap, DecodingParams(0.5, 0.5, min_duration_s=6.0, max_merge_gap_s=2.0))
+    assert len(dec_gap) == 1
+    assert dec_gap[0].t_confirm_ns == t0 + 6_000_000_000
+
+    # 2. Binary logistic regression (only neither=0 and elevator=1) + empty val -> untuned default + exact sigmoid export
+    rng = np.random.default_rng(3)
+    X_bin = np.vstack([rng.normal(-1.0, 0.5, size=(30, 4)), rng.normal(1.0, 0.5, size=(30, 4))])
+    y_bin = np.array([0] * 30 + [1] * 30, dtype=np.int64)
+    cfg = FeatureConfig("baseline", False, False, False)
+    m_bin = fit_and_tune_classifier(
+        X_bin, y_bin, np.empty((0, 4)), np.array([], dtype=np.int64),
+        cfg=cfg, feature_names=["f0", "f1", "f2", "f3"], classifier_type="logreg",
+    )
+    assert m_bin.tuned_on_val is False
+    assert m_bin.val_pos_f1 is None
+    assert m_bin.best_params.get("untuned_default") is True
+    summ = m_bin.freeze_summary()
+    assert summ["prob_link"] == "sigmoid"
+    assert summ["fitted_classes"] == [0, 1]
+
+    # Verify binary sigmoid scalar inference matches sklearn predict_proba on a synthetic vector
+    mp = tmp_path / "bin_model.json"
+    vp = tmp_path / "bin_vecs.json"
+    import json
+    mp.write_text(json.dumps({**summ, "decoding": DecodingParams().to_dict()}), encoding="utf-8")
+    test_x = np.array([[0.0, 0.0, 0.0, 0.0], [1.5, 0.5, -0.2, 1.0]])
+    exp_p = m_bin.predict_proba(test_x)
+    vp.write_text(json.dumps({
+        "vectors": [
+            {"expected": {"features": test_x[i].tolist(), "probabilities": exp_p[i].tolist()}}
+            for i in range(len(test_x))
+        ]
+    }), encoding="utf-8")
+    verified, err = verify_model_scalar_inference(mp, vp, atol=1e-6)
+    assert verified is True and err is not None and err < 1e-6
+
+    # 3. Re-ID strict A1 cohort, zero-ride FP precision penalty, blank start_floor abstain, and all-true-rides denominator
+    a1_train_dir = generate_synthetic_session(
+        tmp_path, "a1_tr", "inha_60th", "2026-12-05T10:00:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2,
+          "from_floor": "1", "to_floor": "3", "from_lobby": "east_lobby"},
+         {"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "down", "delta_floors": 2,
+          "from_floor": "3", "to_floor": "1", "from_lobby": "west_lobby"}],
+        seed=31,
+    )
+    a2_only_dir = generate_synthetic_session(
+        tmp_path, "a2_te", "inha_univ_stn", "2026-12-08T10:00:00+09:00", "test_internal", "pocket",
+        [{"kind": "escalator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 1,
+          "from_floor": "1", "to_floor": "2", "from_lobby": "gate_a"}],
+        seed=32,
+    )
+    a1_zero_ride_dir = generate_synthetic_session(
+        tmp_path, "a1_stairs_only", "inha_60th", "2026-12-08T11:00:00+09:00", "test_internal", "pocket",
+        [{"kind": "stairs", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 1,
+          "from_floor": "1", "to_floor": "2"}],
+        seed=33,
+    )
+    a1_blank_floor_dir = generate_synthetic_session(
+        tmp_path, "a1_blank_sf", "inha_60th", "2026-12-08T12:00:00+09:00", "test_internal", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2,
+          "from_floor": "1", "to_floor": "3", "from_lobby": "east_lobby"}],
+        seed=34,
+    )
+    s_tr = load_sessions(a1_train_dir)[0]
+    s_a2 = load_sessions(a2_only_dir)[0]
+    s_zero = load_sessions(a1_zero_ride_dir)[0]
+    s_blank = load_sessions(a1_blank_floor_dir)[0]
+    s_blank.start_floor = ""  # blank session start_floor -> must abstain, never peek at gt event!
+
+    preps = {s.session_id: preprocess_session(s) for s in (s_tr, s_a2, s_zero, s_blank)}
+    reid_m = fit_lobby_reid_model([s_tr], preps, target_building="inha_60th")
+    assert reid_m is not None
+    # A2-only test split must NOT be evaluated as inha_60th
+    r_a2 = evaluate_lobby_reid(reid_m, [s_a2], preps, {}, target_building="inha_60th")
+    assert r_a2["available"] is False
+
+    # Blank start_floor must abstain (0 arrival correct, 0 auto proposals)
+    ev_b = s_blank.events[0]
+    pred_b = [PredictedEvent(s_blank.session_id, "elevator", ev_b.t_start_ns, ev_b.t_end_ns, 0.9, 6, ev_b.t_end_ns)]
+    r_blank = evaluate_lobby_reid(reid_m, [s_blank], preps, {s_blank.session_id: pred_b}, target_building="inha_60th")
+    assert r_blank["arrival_floor_accuracy"] == 0.0
+    assert r_blank["n_auto_proposed_total"] == 0
+
+    # Zero-ride session with a false-positive elevator detection must still count in precision denominator!
+    st_ev = s_zero.events[0]
+    fp_pred = [PredictedEvent(s_zero.session_id, "elevator", st_ev.t_start_ns, st_ev.t_end_ns, 0.9, 6, st_ev.t_end_ns)]
+    r_zero = evaluate_lobby_reid(reid_m, [s_zero], preps, {s_zero.session_id: fp_pred}, target_building="inha_60th")
+    assert r_zero["n_auto_proposed_total"] >= 1
+    assert r_zero["lobby_auto_precision"] == 0.0
+
+
+

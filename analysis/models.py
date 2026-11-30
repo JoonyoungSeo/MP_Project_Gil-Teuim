@@ -21,6 +21,32 @@ def two_positive_macro_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.mean(scores))
 
 
+def _serialize_gbm_trees(estimator: HistGradientBoostingClassifier) -> Dict[str, Any]:
+    """Serialize learned HistGradientBoostingClassifier baseline + trees for freeze hashing & Java export."""
+    baseline = np.asarray(estimator._baseline_prediction, dtype=np.float64).reshape(-1)
+    iterations: List[List[List[Dict[str, Any]]]] = []
+    for iter_preds in estimator._predictors:
+        iter_trees: List[List[Dict[str, Any]]] = []
+        for pred in iter_preds:
+            nodes_out: List[Dict[str, Any]] = []
+            for nd in pred.nodes:
+                nodes_out.append({
+                    "is_leaf": bool(nd["is_leaf"]),
+                    "feature_idx": int(nd["feature_idx"]),
+                    "num_threshold": float(nd["num_threshold"]),
+                    "missing_go_to_left": bool(nd["missing_go_to_left"]),
+                    "left": int(nd["left"]),
+                    "right": int(nd["right"]),
+                    "value": float(nd["value"]),
+                })
+            iter_trees.append(nodes_out)
+        iterations.append(iter_trees)
+    return {
+        "baseline_prediction": [float(v) for v in baseline],
+        "trees": iterations,
+    }
+
+
 @dataclass
 class TrainedClassifier:
     config: FeatureConfig
@@ -30,9 +56,10 @@ class TrainedClassifier:
     scaler_mean: np.ndarray     # shape (F,)
     scaler_std: np.ndarray      # shape (F,)
     best_params: Dict[str, Any]
-    val_pos_f1: float
+    val_pos_f1: Optional[float]
     estimator: Any              # sklearn estimator fitted on standardized features
     hard_negatives_included: bool = True
+    tuned_on_val: bool = True
 
     def transform(self, X: np.ndarray) -> np.ndarray:
         Xc = np.asarray(X, dtype=np.float64).copy()
@@ -49,7 +76,6 @@ class TrainedClassifier:
             return np.empty((0, len(TARGET_CLASSES)), dtype=np.float64)
         Xs = self.transform(X)
         raw_probs = self.estimator.predict_proba(Xs)
-        # Ensure output columns always align to TARGET_CLASSES indices [0, 1, 2]
         out = np.zeros((len(X), len(TARGET_CLASSES)), dtype=np.float64)
         for col_i, cls_idx in enumerate(self.estimator.classes_):
             out[:, int(cls_idx)] = raw_probs[:, col_i]
@@ -60,7 +86,15 @@ class TrainedClassifier:
         return np.argmax(probs, axis=1) if len(probs) > 0 else np.array([], dtype=np.int64)
 
     def freeze_summary(self) -> Dict[str, Any]:
-        """Deterministic serializable representation for freeze hashing & Java export."""
+        """Deterministic serializable representation of full learned state for freeze hashing & Java export."""
+        fitted_classes = [int(c) for c in self.estimator.classes_]
+        if len(fitted_classes) == 2:
+            prob_link = "sigmoid"
+        elif len(fitted_classes) == 1:
+            prob_link = "constant"
+        else:
+            prob_link = "softmax"
+
         summary: Dict[str, Any] = {
             "name": self.config.name,
             "use_gravity": self.config.use_gravity,
@@ -68,32 +102,22 @@ class TrainedClassifier:
             "use_context_8s": self.config.use_context_8s,
             "classifier_type": self.classifier_type,
             "hard_negatives_included": self.hard_negatives_included,
+            "tuned_on_val": self.tuned_on_val,
             "classes": list(TARGET_CLASSES),
+            "fitted_classes": fitted_classes,
+            "prob_link": prob_link,
             "feature_names": list(self.feature_names),
             "best_params": self.best_params,
-            "impute_medians": [round(float(v), 10) for v in self.impute_medians],
-            "scaler_mean": [round(float(v), 10) for v in self.scaler_mean],
-            "scaler_std": [round(float(v), 10) for v in self.scaler_std],
+            "impute_medians": [float(v) for v in self.impute_medians],
+            "scaler_mean": [float(v) for v in self.scaler_mean],
+            "scaler_std": [float(v) for v in self.scaler_std],
         }
         if self.classifier_type == "logreg":
-            # Re-align coef/intercept rows to TARGET_CLASSES order
-            n_f = len(self.feature_names)
-            coef = np.zeros((len(TARGET_CLASSES), n_f), dtype=np.float64)
-            intercept = np.zeros((len(TARGET_CLASSES),), dtype=np.float64)
-            est_classes = list(self.estimator.classes_)
-            if len(est_classes) == 2 and self.estimator.coef_.shape[0] == 1:
-                # Binary fallback if a synthetic/degenerate split missed one class
-                c0, c1 = int(est_classes[0]), int(est_classes[1])
-                coef[c1] = self.estimator.coef_[0]
-                coef[c0] = -self.estimator.coef_[0]
-                intercept[c1] = float(self.estimator.intercept_[0])
-                intercept[c0] = -float(self.estimator.intercept_[0])
-            else:
-                for row_i, cls_idx in enumerate(est_classes):
-                    coef[int(cls_idx)] = self.estimator.coef_[row_i]
-                    intercept[int(cls_idx)] = float(self.estimator.intercept_[row_i])
-            summary["coef"] = [[round(float(x), 10) for x in row] for row in coef]
-            summary["intercept"] = [round(float(x), 10) for x in intercept]
+            # Preserve exact fitted weights and prob_link (binary sigmoid vs multiclass softmax)
+            summary["coef"] = [[float(x) for x in row] for row in self.estimator.coef_]
+            summary["intercept"] = [float(x) for x in np.asarray(self.estimator.intercept_).reshape(-1)]
+        elif self.classifier_type == "gbm":
+            summary["gbm_state"] = _serialize_gbm_trees(self.estimator)
         return summary
 
 
@@ -139,22 +163,46 @@ def fit_and_tune_classifier(
     random_state: int = 42,
     hard_negatives_included: bool = True,
 ) -> TrainedClassifier:
-    """Fit classifier on train and select hyperparameters strictly on val."""
+    """Fit classifier on train and select hyperparameters strictly on validation windows.
+
+    If `X_val` is empty, hyperparameter search is skipped and a single fixed, explicitly untuned
+    default configuration is used so training data is never used to tune hyperparameters.
+    """
     if len(X_train) == 0:
         raise ValueError("Cannot train classifier with 0 training windows.")
 
     medians, mean, std, Xtr_s = _fit_preprocessor(X_train)
-    use_val = len(X_val) > 0
-    Xva_s = _apply_preprocessor(X_val, medians, mean, std) if use_val else Xtr_s
-    y_eval = y_val if use_val else y_train
-
-    best_score = -1.0
-    best_est: Any = None
-    best_params: Dict[str, Any] = {}
+    has_val = len(X_val) > 0
 
     if classifier_type == "logreg":
-        c_grid = [0.01, 0.05, 0.1, 0.3, 1.0, 3.0, 10.0]
-        for c_val in c_grid:
+        if not has_val:
+            default_c = 1.0
+            est = LogisticRegression(
+                C=default_c,
+                class_weight="balanced",
+                max_iter=1000,
+                random_state=random_state,
+            )
+            est.fit(Xtr_s, y_train)
+            return TrainedClassifier(
+                config=cfg,
+                classifier_type=classifier_type,
+                feature_names=list(feature_names),
+                impute_medians=medians,
+                scaler_mean=mean,
+                scaler_std=std,
+                best_params={"C": default_c, "class_weight": "balanced", "untuned_default": True},
+                val_pos_f1=None,
+                estimator=est,
+                hard_negatives_included=hard_negatives_included,
+                tuned_on_val=False,
+            )
+
+        Xva_s = _apply_preprocessor(X_val, medians, mean, std)
+        best_score = -1.0
+        best_est: Any = None
+        best_params: Dict[str, Any] = {}
+        for c_val in (0.01, 0.05, 0.1, 0.3, 1.0, 3.0, 10.0):
             est = LogisticRegression(
                 C=c_val,
                 class_weight="balanced",
@@ -163,50 +211,80 @@ def fit_and_tune_classifier(
             )
             est.fit(Xtr_s, y_train)
             preds = est.predict(Xva_s)
-            score = two_positive_macro_f1(y_eval, preds)
+            score = two_positive_macro_f1(y_val, preds)
             if score > best_score + 1e-9:
                 best_score = score
                 best_est = est
                 best_params = {"C": c_val, "class_weight": "balanced"}
+        return TrainedClassifier(
+            config=cfg,
+            classifier_type=classifier_type,
+            feature_names=list(feature_names),
+            impute_medians=medians,
+            scaler_mean=mean,
+            scaler_std=std,
+            best_params=best_params,
+            val_pos_f1=float(best_score),
+            estimator=best_est,
+            hard_negatives_included=hard_negatives_included,
+            tuned_on_val=True,
+        )
+
     elif classifier_type == "gbm":
-        # Lightweight tree model option; balanced sample weights
         classes, counts = np.unique(y_train, return_counts=True)
         total = float(len(y_train))
         w_map = {int(c): total / (len(classes) * float(cnt)) for c, cnt in zip(classes, counts)}
         sample_weight = np.array([w_map[int(y)] for y in y_train], dtype=np.float64)
 
+        default_gbm = {"max_depth": 3, "learning_rate": 0.05, "max_iter": 80, "min_samples_leaf": 10}
+        if not has_val:
+            est = HistGradientBoostingClassifier(**default_gbm, random_state=random_state)
+            est.fit(Xtr_s, y_train, sample_weight=sample_weight)
+            return TrainedClassifier(
+                config=cfg,
+                classifier_type=classifier_type,
+                feature_names=list(feature_names),
+                impute_medians=medians,
+                scaler_mean=mean,
+                scaler_std=std,
+                best_params={**default_gbm, "untuned_default": True},
+                val_pos_f1=None,
+                estimator=est,
+                hard_negatives_included=hard_negatives_included,
+                tuned_on_val=False,
+            )
+
+        Xva_s = _apply_preprocessor(X_val, medians, mean, std)
+        best_score = -1.0
+        best_est = None
+        best_params = {}
         grid = [
-            {"max_depth": 3, "learning_rate": 0.05, "max_iter": 80, "min_samples_leaf": 10},
+            default_gbm,
             {"max_depth": 3, "learning_rate": 0.10, "max_iter": 80, "min_samples_leaf": 10},
             {"max_depth": 4, "learning_rate": 0.08, "max_iter": 100, "min_samples_leaf": 15},
         ]
         for params in grid:
-            est = HistGradientBoostingClassifier(
-                max_depth=params["max_depth"],
-                learning_rate=params["learning_rate"],
-                max_iter=params["max_iter"],
-                min_samples_leaf=params["min_samples_leaf"],
-                random_state=random_state,
-            )
+            est = HistGradientBoostingClassifier(**params, random_state=random_state)
             est.fit(Xtr_s, y_train, sample_weight=sample_weight)
             preds = est.predict(Xva_s)
-            score = two_positive_macro_f1(y_eval, preds)
+            score = two_positive_macro_f1(y_val, preds)
             if score > best_score + 1e-9:
                 best_score = score
                 best_est = est
                 best_params = dict(params)
+        return TrainedClassifier(
+            config=cfg,
+            classifier_type=classifier_type,
+            feature_names=list(feature_names),
+            impute_medians=medians,
+            scaler_mean=mean,
+            scaler_std=std,
+            best_params=best_params,
+            val_pos_f1=float(best_score),
+            estimator=best_est,
+            hard_negatives_included=hard_negatives_included,
+            tuned_on_val=True,
+        )
+
     else:
         raise ValueError(f"Unsupported classifier_type: {classifier_type!r}")
-
-    return TrainedClassifier(
-        config=cfg,
-        classifier_type=classifier_type,
-        feature_names=list(feature_names),
-        impute_medians=medians,
-        scaler_mean=mean,
-        scaler_std=std,
-        best_params=best_params,
-        val_pos_f1=float(best_score),
-        estimator=best_est,
-        hard_negatives_included=hard_negatives_included,
-    )
