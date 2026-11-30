@@ -11,21 +11,30 @@ public final class StreamStats {
     private long firstEvent = Long.MIN_VALUE, lastEvent = Long.MIN_VALUE;
     private long gapOverThresholdCount = 0, maxGapNs = 0;
     private final long gapThresholdNs;
+    private final boolean keepSamples;
 
-    public StreamStats(long gapThresholdNs) { this.gapThresholdNs = gapThresholdNs; }
-    public StreamStats() { this(500_000_000L); }
+    public StreamStats(long gapThresholdNs, boolean keepSamples) {
+        this.gapThresholdNs = gapThresholdNs;
+        this.keepSamples = keepSamples;
+    }
+    public StreamStats() { this(500_000_000L, true); }
+    /** 수집 중 사용: 분포용 배열을 저장하지 않고 개수·최대 공백·공백 수만 유지. */
+    public static StreamStats lite() { return new StreamStats(500_000_000L, false); }
 
     public synchronized void add(long tEventNs, long tRecvNs) {
         n++;
         if (firstEvent == Long.MIN_VALUE) firstEvent = tEventNs;
         else {
             long d = tEventNs - lastEvent;
-            if (nInt == intervalsNs.length) intervalsNs = Arrays.copyOf(intervalsNs, nInt * 2);
-            intervalsNs[nInt++] = d;
+            if (keepSamples) {
+                if (nInt == intervalsNs.length) intervalsNs = Arrays.copyOf(intervalsNs, nInt * 2);
+                intervalsNs[nInt++] = d;
+            }
             if (d > maxGapNs) maxGapNs = d;
             if (d > gapThresholdNs) gapOverThresholdCount++;
         }
         lastEvent = tEventNs;
+        if (!keepSamples) return;
         if (nLat == latenciesNs.length) latenciesNs = Arrays.copyOf(latenciesNs, nLat * 2);
         latenciesNs[nLat++] = tRecvNs - tEventNs;
     }

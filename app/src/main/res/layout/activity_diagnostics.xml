@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar" android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize" app:title="@string/diag_title" />
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+            <TextView android:id="@+id/diag_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceTitleMedium" android:text="대기" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_cancel" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="실행 중 진단 취소" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button.OutlinedButton" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                android:text="공통 옵션" android:textAppearance="?attr/textAppearanceTitleSmall" />
+            <RadioGroup android:id="@+id/diag_lat" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <RadioButton android:id="@+id/diag_lat0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:text="배칭 0" />
+                <RadioButton android:id="@+id/diag_lat1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="배칭 1s" />
+            </RadioGroup>
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/diag_wake" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:checked="true" android:text="WakeLock ON (화면 꺼짐 테스트)" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/diag_sensors" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:checked="true" android:text="센서 수집 ON (끄면 대기 배터리 기준선)" />
+            <com.google.android.material.textfield.TextInputLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:hint="화면 꺼짐 테스트 시간(분)" style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
+                <com.google.android.material.textfield.TextInputEditText android:id="@+id/diag_minutes" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="number" android:text="15" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_info" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="① 기기·권한·센서·Wi-Fi RTT 스냅샷 저장" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button.TonalButton" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_rate" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="② 60초 실효 Hz 측정 (화면 켠 채)" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button.TonalButton" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_screen" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="③ 화면 꺼짐 테스트 (옵션 조합으로 반복 실행)" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button.TonalButton" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_wifi" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="④ Wi-Fi 능동 스캔 0·31·62·93·124초 실측 (전경)" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button.TonalButton" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_export" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:text="결과 ZIP 내보내기 (JSON + 요약 CSV)" android:layout_marginTop="4dp" style="@style/Widget.Material3.Button" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                android:text="최근 결과" android:textAppearance="?attr/textAppearanceTitleSmall" />
+            <TextView android:id="@+id/diag_results" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:typeface="monospace" android:textSize="11sp" android:textIsSelectable="true" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

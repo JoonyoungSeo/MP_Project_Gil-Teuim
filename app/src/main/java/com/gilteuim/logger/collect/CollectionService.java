@@ -1,0 +1,393 @@
+package com.gilteuim.logger.collect;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.hardware.SensorManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
+
+import com.gilteuim.logger.R;
+import com.gilteuim.logger.core.EventRevisions;
+import com.gilteuim.logger.core.TimeConv;
+import com.gilteuim.logger.data.AppDao;
+import com.gilteuim.logger.data.AppDatabase;
+import com.gilteuim.logger.data.EventEntity;
+import com.gilteuim.logger.data.SessionEntity;
+import com.gilteuim.logger.ui.CollectActivity;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** 수집 세션 FGS(location). 위치 권한이 없으면 FGS 없이 화면 켠 축소 모드로 IMU+기압만 수집. */
+public class CollectionService extends Service {
+    public static final String ACTION_START = "com.gilteuim.logger.START";
+    public static final String ACTION_STOP = "com.gilteuim.logger.STOP";
+    public static final String ACTION_MARK_START = "com.gilteuim.logger.MARK_START";
+    public static final String ACTION_MARK_END = "com.gilteuim.logger.MARK_END";
+    public static final String EXTRA_BUILDING_ID = "building_id";
+    public static final String EXTRA_BUILDING_NAME = "building_name";
+    public static final String EXTRA_FLOOR = "floor";
+    public static final String EXTRA_LOBBY = "lobby";
+    public static final String EXTRA_CARRY = "carry";
+    public static final String EXTRA_KIND = "kind";
+    public static final String EXTRA_T_NS = "t_ns";
+    static final String CHANNEL = "collect";
+    static final int NOTIF_ID = 1001;
+    private static final long WAKELOCK_TIMEOUT_MS = 120L * 60_000L;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private AppDao dao;
+    private SessionEntity session;
+    private SessionFiles files;
+    private SensorRecorder recorder;
+    private WifiScanner wifi;
+    private PowerManager.WakeLock wakeLock;
+    private boolean foregroundStarted;
+    private boolean wakeLockUsed;
+    private boolean stopping;
+    private long latencyUs;
+    private EventEntity openEvent;
+    private final Runnable ticker = new Runnable() {
+        private int n = 0;
+        @Override public void run() {
+            if (session == null || stopping) return;
+            updateState();
+            if (foregroundStarted) {
+                ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTIF_ID, buildNotification());
+            }
+            if (++n % 10 == 0) dao.touch(session.sessionId, SystemClock.elapsedRealtimeNanos());
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    @Nullable @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        String a = intent == null ? null : intent.getAction();
+        if (ACTION_START.equals(a)) {
+            if (session == null) startSession(intent);
+        } else if (ACTION_STOP.equals(a)) {
+            finishSession("completed");
+        } else if (ACTION_MARK_START.equals(a)) {
+            markStart(intent.getStringExtra(EXTRA_KIND), intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
+        } else if (ACTION_MARK_END.equals(a)) {
+            markEnd(intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
+        }
+        if (session == null && !foregroundStarted) stopSelf(startId);
+        return START_NOT_STICKY;
+    }
+
+    // ---- 시작 ----
+    private void startSession(Intent in) {
+        Context c = getApplicationContext();
+        dao = AppDatabase.get(c).dao();
+        boolean locOk = DeviceInfo.hasLocationPermission(c);
+        ensureChannel();
+        if (locOk) {
+            // startForegroundService 직후 즉시 startForeground
+            try {
+                ServiceCompat.startForeground(this, NOTIF_ID, buildNotificationBare(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                foregroundStarted = true;
+            } catch (Exception e) {
+                foregroundStarted = false; // 축소 모드로 진행
+                locOk = false;
+            }
+        }
+        String id = UUID.randomUUID().toString();
+        File base = getExternalFilesDir("sessions");
+        if (base == null) base = new File(getFilesDir(), "sessions");
+        File dir = new File(base, id);
+        SessionEntity s = new SessionEntity();
+        s.sessionId = id;
+        s.buildingId = in.getLongExtra(EXTRA_BUILDING_ID, 0);
+        s.buildingName = in.getStringExtra(EXTRA_BUILDING_NAME);
+        s.startFloor = in.getStringExtra(EXTRA_FLOOR);
+        s.startLobby = in.getStringExtra(EXTRA_LOBBY);
+        s.carry = in.getStringExtra(EXTRA_CARRY);
+        s.folderPath = dir.getAbsolutePath();
+        s.status = "recording";
+        s.reducedMode = !locOk;
+        try {
+            files = new SessionFiles(dir);
+        } catch (IOException e) {
+            stopAll();
+            return;
+        }
+        latencyUs = Prefs.latencyUs(c);
+        s.startWallMs = System.currentTimeMillis();
+        s.startElapsedNs = SystemClock.elapsedRealtimeNanos();
+        s.lastFlushElapsedNs = s.startElapsedNs;
+        session = s;
+        dao.insertSession(s);
+
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (Prefs.wakeLock(c)) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gilteuim:collect");
+            wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+            wakeLockUsed = true;
+        }
+
+        recorder = new SensorRecorder((SensorManager) getSystemService(SENSOR_SERVICE), files.sensors, latencyUs, false);
+        recorder.start();
+        if (locOk) {
+            wifi = new WifiScanner(c, files.wifi, files.scans);
+            wifi.start();
+        }
+        writeSessionJson("recording");
+        AppState.collecting = true;
+        AppState.sessionId = id;
+        AppState.startElapsedNs = s.startElapsedNs;
+        AppState.reduced = !locOk;
+        if (!foregroundStarted && !locOk) {
+            // 축소 모드: FGS 없음. 알림 없이 화면 켠 상태에서 수집.
+        }
+        main.post(ticker);
+        if (Prefs.beep(c)) {
+            worker.execute(() -> {
+                try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
+                if (stopping || session == null) return;
+                long ns = SyncBeep.play();
+                session.syncStartNs = ns;
+                dao.updateSession(session);
+            });
+        }
+    }
+
+    // ---- 마킹 ----
+    private synchronized void markStart(String kind, long tNs) {
+        if (session == null || openEvent != null || kind == null) return;
+        EventEntity e = new EventEntity();
+        e.eventId = UUID.randomUUID().toString();
+        e.sessionId = session.sessionId;
+        e.revision = 1;
+        e.kind = kind;
+        e.tStartNs = tNs;
+        e.tEndNs = -1;
+        e.carry = session.carry == null ? "" : session.carry;
+        e.source = "button";
+        e.rowId = dao.insertEvent(e);
+        openEvent = e;
+        AppState.openEventKind = kind;
+        AppState.openEventCount++;
+        if (wifi != null) wifi.requestIfStale();
+    }
+
+    private synchronized void markEnd(long tNs) {
+        if (session == null || openEvent == null) return;
+        openEvent.tEndNs = Math.max(tNs, openEvent.tStartNs);
+        dao.updateEvent(openEvent);
+        openEvent = null;
+        AppState.openEventKind = null;
+    }
+
+    // ---- 종료 ----
+    private synchronized void finishSession(String status) {
+        if (session == null || stopping) return;
+        stopping = true;
+        final String st = status;
+        final SessionEntity s = session;
+        Runnable work = () -> {
+            if ("completed".equals(st) && Prefs.beep(getApplicationContext())) {
+                s.syncEndNs = SyncBeep.play();
+                try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+            }
+            doFinish(st);
+            main.post(this::stopAll);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper() && "completed".equals(st)) worker.execute(work);
+        else work.run();
+    }
+
+    private void doFinish(String status) {
+        long end = SystemClock.elapsedRealtimeNanos();
+        if (wifi != null) main.post(() -> wifi.stop());
+        recorder.stop();
+        synchronized (this) {
+            if (openEvent != null) {
+                openEvent.tEndNs = end;
+                dao.updateEvent(openEvent);
+                openEvent = null;
+            }
+        }
+        files.flushAll();
+        files.closeAll();
+        session.endElapsedNs = end;
+        session.lastFlushElapsedNs = end;
+        session.status = status;
+        long[] r = recorder.rows;
+        session.accRows = r[0]; session.gyrRows = r[1]; session.magRows = r[2];
+        session.grvRows = r[3]; session.prsRows = r[4];
+        session.wifiRows = wifi == null ? 0 : wifi.wifiRows;
+        session.scanRows = wifi == null ? 0 : wifi.scanRecords;
+        session.gapOver500msCount = recorder.totalGaps();
+        session.maxGapMs = (long) recorder.maxGapMs();
+        try {
+            SessionFiles.writeEvents(files.dir, dao.events(session.sessionId));
+        } catch (IOException ignored) { }
+        writeSessionJson(status);
+        dao.updateSession(session);
+    }
+
+    private void stopAll() {
+        main.removeCallbacks(ticker);
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        AppState.collecting = false;
+        AppState.sessionId = null;
+        AppState.openEventKind = null;
+        AppState.openEventCount = 0;
+        session = null;
+        if (foregroundStarted) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        foregroundStarted = false;
+        stopSelf();
+    }
+
+    @Override public void onDestroy() {
+        if (session != null && !stopping) {
+            try { stopping = false; finishSession("aborted"); } catch (Throwable ignored) { }
+        }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        worker.shutdown();
+        super.onDestroy();
+    }
+
+    // ---- 상태/알림 ----
+    private void updateState() {
+        AppState.rowsTotal = recorder.totalRows();
+        AppState.wifiRows = wifi == null ? 0 : wifi.wifiRows;
+        AppState.scanCount = wifi == null ? 0 : wifi.scanRecords;
+        AppState.gapCount = recorder.totalGaps();
+    }
+
+    private void ensureChannel() {
+        NotificationChannel ch = new NotificationChannel(CHANNEL, getString(R.string.channel_collect), NotificationManager.IMPORTANCE_LOW);
+        ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(ch);
+    }
+
+    private Notification buildNotificationBare() {
+        return base(getString(R.string.notif_starting)).build();
+    }
+
+    private Notification buildNotification() {
+        long sec = (SystemClock.elapsedRealtimeNanos() - session.startElapsedNs) / 1_000_000_000L;
+        String t = String.format("%02d:%02d:%02d", sec / 3600, (sec / 60) % 60, sec % 60);
+        return base(getString(R.string.notif_text, t, recorder.totalRows())).build();
+    }
+
+    private NotificationCompat.Builder base(String text) {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, CollectActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Intent stop = new Intent(this, CollectionService.class).setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_collect)
+                .setContentTitle(getString(R.string.notif_title))
+                .setContentText(text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+                .setContentIntent(open)
+                .addAction(0, getString(R.string.notif_stop), stopPi);
+    }
+
+    // ---- session.json ----
+    private void writeSessionJson(String status) {
+        try {
+            Context c = getApplicationContext();
+            JSONObject o = new JSONObject();
+            o.put("schema_version", 1);
+            o.put("session_id", session.sessionId);
+            o.put("building_id", session.buildingId);
+            o.put("building_name", session.buildingName);
+            o.put("start_floor", session.startFloor);
+            o.put("start_lobby", session.startLobby);
+            o.put("carry", session.carry);
+            o.put("start_kst", TimeConv.kst(session.startWallMs));
+            o.put("start_wall_ms", session.startWallMs);
+            o.put("start_elapsed_ns", session.startElapsedNs);
+            o.put("end_elapsed_ns", session.endElapsedNs == 0 ? JSONObject.NULL : session.endElapsedNs);
+            o.put("end_status", status);
+            o.put("device", DeviceInfo.device(c));
+            o.put("wake_lock_used", wakeLockUsed);
+            o.put("foreground_service", foregroundStarted);
+            o.put("reduced_mode_no_wifi", session.reducedMode);
+            o.put("permissions", DeviceInfo.permissions(c));
+            o.put("max_report_latency_us", latencyUs);
+            JSONArray sensors = new JSONArray();
+            SensorManager sm = (SensorManager) getSystemService(SENSOR_SERVICE);
+            for (int i = 0; i < SensorRecorder.TYPES.length; i++) {
+                JSONObject so = DeviceInfo.sensorProps(sm, SensorRecorder.TYPES[i], SensorRecorder.NAMES[i]);
+                so.put("requested_period_us", SensorRecorder.PERIOD_US[i]);
+                so.put("max_report_latency_us", latencyUs);
+                so.put("register_ok", recorder != null && recorder.available[i]);
+                if (recorder != null && session.endElapsedNs != 0) so.put("rows", recorder.rows[i]);
+                sensors.put(so);
+            }
+            o.put("sensors", sensors);
+            JSONArray beeps = new JSONArray();
+            if (session.syncStartNs != 0) beeps.put(new JSONObject().put("kind", "start").put("t_elapsed_ns", session.syncStartNs));
+            if (session.syncEndNs != 0) beeps.put(new JSONObject().put("kind", "end").put("t_elapsed_ns", session.syncEndNs));
+            o.put("sync_beeps", beeps);
+            o.put("sync_beep_note", "t_elapsed_ns 는 AudioTrack.play() 직전 시각. 출력 지연(수십 ms)은 uncertainty 에 반영할 것.");
+            o.put("label_input_time_note", "라벨 입력(버튼) 시각은 분석 특징에서 제외한다.");
+            o.put("rows", new JSONObject().put("sensors", recorder == null ? 0 : recorder.totalRows())
+                    .put("wifi", wifi == null ? 0 : wifi.wifiRows).put("scans", wifi == null ? 0 : wifi.scanRecords));
+            o.put("gap_over_500ms_count", recorder == null ? 0 : recorder.totalGaps());
+            o.put("max_gap_ms", recorder == null ? 0 : recorder.maxGapMs());
+            File f = new File(files.dir, "session.json");
+            try (java.io.Writer w = new java.io.OutputStreamWriter(new java.io.FileOutputStream(f), java.nio.charset.StandardCharsets.UTF_8)) {
+                w.write(o.toString(2));
+            }
+        } catch (JSONException | IOException ignored) { }
+    }
+
+    /** 앱 시작 시 호출: 서비스가 없는데 recording 인 세션 → aborted 처리 + 파일 정리. */
+    public static void recoverAborted(Context c) {
+        if (AppState.collecting) return;
+        AppDao dao = AppDatabase.get(c).dao();
+        for (SessionEntity s : dao.recordingSessions()) {
+            s.status = "aborted";
+            if (s.endElapsedNs == 0) s.endElapsedNs = s.lastFlushElapsedNs;
+            dao.updateSession(s);
+            File dir = new File(s.folderPath);
+            try {
+                SessionFiles.writeEvents(dir, dao.events(s.sessionId));
+                File f = new File(dir, "session.json");
+                if (f.isFile()) {
+                    String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                    JSONObject o = new JSONObject(txt);
+                    o.put("end_status", "aborted");
+                    o.put("end_elapsed_ns", s.endElapsedNs);
+                    java.nio.file.Files.write(f.toPath(), o.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    public static List<EventEntity> latestEvents(AppDao dao, String sessionId) {
+        return EventRevisions.latest(dao.events(sessionId));
+    }
+}

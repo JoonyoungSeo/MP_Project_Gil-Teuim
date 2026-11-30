@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar" android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize" app:title="@string/collecting" />
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="vertical" android:padding="16dp">
+
+        <TextView android:id="@+id/timer" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:text="00:00:00" android:textAppearance="?attr/textAppearanceDisplayMedium" />
+        <TextView android:id="@+id/stats" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:textAppearance="?attr/textAppearanceBodyMedium" />
+        <TextView android:id="@+id/reduced" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:visibility="gone" android:text="@string/reduced_notice"
+            android:textColor="?attr/colorError" android:layout_marginTop="8dp" />
+
+        <com.google.android.material.chip.ChipGroup android:id="@+id/kind_group" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="16dp"
+            app:singleSelection="true" app:selectionRequired="true">
+            <com.google.android.material.chip.Chip android:id="@+id/kind_elevator" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:text="@string/kind_elevator" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_escalator" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_escalator" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_stairs" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_stairs" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_wait" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_wait" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_pass" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_pass" />
+            <com.google.android.material.chip.Chip android:id="@+id/kind_ordinary" style="@style/Widget.Material3.Chip.Filter"
+                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_ordinary" />
+        </com.google.android.material.chip.ChipGroup>
+
+        <TextView android:id="@+id/marking" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:layout_marginTop="8dp" android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:orientation="horizontal" android:layout_marginTop="8dp">
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_mark_start" android:layout_width="0dp"
+                android:layout_weight="1" android:layout_height="match_parent" android:text="@string/btn_start"
+                android:textSize="32sp" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_mark_end" android:layout_width="0dp"
+                android:layout_weight="1" android:layout_height="match_parent" android:text="@string/btn_end"
+                android:textSize="32sp" android:layout_marginStart="12dp" android:enabled="false"
+                style="@style/Widget.Material3.Button.TonalButton" />
+        </LinearLayout>
+
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
+            android:text="@string/label_note" android:textAppearance="?attr/textAppearanceBodySmall" />
+
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/btn_stop_session"
+            style="@style/Widget.Material3.Button.OutlinedButton" />
+    </LinearLayout>
+</LinearLayout>
