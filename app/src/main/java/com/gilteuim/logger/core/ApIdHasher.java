@@ -14,7 +14,7 @@ public final class ApIdHasher {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(key);
-            byte[] d = mac.doFinal(bssid.toLowerCase().getBytes(StandardCharsets.UTF_8));
+            byte[] d = mac.doFinal(bssid.toLowerCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(24);
             for (int i = 0; i < 12; i++) sb.append(String.format("%02x", d[i]));
             return sb.toString();
