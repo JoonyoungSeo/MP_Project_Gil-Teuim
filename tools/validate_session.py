@@ -266,6 +266,8 @@ def validate_session(files, name):
     rep.info["end_status"] = meta.get("end_status")
     rep.info["device"] = (meta.get("device") or {}).get("model")
     rep.info["one_ui"] = (meta.get("device") or {}).get("one_ui")
+    if meta.get("metadata_reconstructed"):
+        rep.warn(f"session.json 이 복구 중 재구성됨: {meta.get('unavailable_fields')} 는 알 수 없음(null/빈 값)")
     if meta.get("end_status") == "aborted":
         rep.warn("세션이 aborted 로 종료됨 (완성된 행은 보존)")
     if meta.get("end_elapsed_ns") is None:

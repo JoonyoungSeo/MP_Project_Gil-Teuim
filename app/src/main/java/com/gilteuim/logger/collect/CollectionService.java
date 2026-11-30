@@ -521,11 +521,16 @@ public class CollectionService extends Service {
         }
     }
 
-    /** session.json 을 임시 파일 → 원자적 교체로 갱신. 파일이 아예 없으면(초기 쓰기 실패) 건너뛴다. */
+    /** session.json 을 임시 파일 → 원자적 교체로 갱신. 없거나 깨졌으면 Room 값으로 재구성해서 만든다. */
     private static void patchRecoveredJson(File f, SessionEntity s, long end) throws Exception {
-        if (!f.isFile()) return;
-        String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-        JSONObject o = new JSONObject(txt);
+        JSONObject o;
+        try {
+            // 파일이 없거나(초기 쓰기 실패) 읽을 수 없으면 Room 값으로 재구성한다. 그래야 ZIP 필수 파일 검사를 통과한다.
+            if (!f.isFile()) throw new JSONException("missing");
+            o = new JSONObject(new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            o = RecoveredMeta.build(s, end);
+        }
         o.put("end_status", "aborted");
         o.put("end_elapsed_ns", end);
         o.put("recovered_from_abort", true);

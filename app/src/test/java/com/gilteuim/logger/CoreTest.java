@@ -216,6 +216,29 @@ public class CoreTest {
         assertEquals(9_000, RecoverUtil.endNs(start, 5_000, 7_900, 9_000));
     }
 
+    @Test public void recoveredMetaHasAllRequiredKeysAndFlagsUnavailable() throws Exception {
+        com.gilteuim.logger.data.SessionEntity s = new com.gilteuim.logger.data.SessionEntity();
+        s.sessionId = "sid"; s.buildingId = 3; s.buildingCode = "inha_60th"; s.splitRole = "val";
+        s.startWallMs = 1_780_000_000_000L; s.startElapsedNs = 1000; s.syncStartNs = 2000;
+        org.json.JSONObject o = com.gilteuim.logger.collect.RecoveredMeta.build(s, 9_000);
+        for (String k : new String[]{"schema_version", "session_id", "building_id", "start_floor", "start_lobby", "carry",
+                "start_kst", "start_wall_ms", "start_elapsed_ns", "end_elapsed_ns", "device", "sensors",
+                "wake_lock_used", "permissions", "end_status", "split_role"})
+            assertTrue("missing " + k, o.has(k)); // tools/validate_session.py 의 SESSION_KEYS 와 동일
+        assertEquals("inha_60th", o.getString("building_id"));
+        assertEquals("val", o.getString("split_role"));
+        assertEquals("aborted", o.getString("end_status"));
+        assertEquals(9_000, o.getLong("end_elapsed_ns"));
+        assertTrue(o.getBoolean("metadata_reconstructed"));
+        assertTrue(o.getJSONArray("unavailable_fields").length() >= 4);
+        assertTrue(o.isNull("wake_lock_used")); // 알 수 없는 값은 거짓으로 위장하지 않고 null
+        // 사용자 지정 건물(코드 없음) 은 custom_<id>
+        s.buildingCode = null; s.splitRole = null;
+        org.json.JSONObject o2 = com.gilteuim.logger.collect.RecoveredMeta.build(s, 9_000);
+        assertEquals("custom_3", o2.getString("building_id"));
+        assertEquals("train", o2.getString("split_role"));
+    }
+
     @Test public void oneUi() {
         assertEquals("5.1", OneUiVersion.fromSemPlatformInt(130100));
         assertEquals("8.5", OneUiVersion.fromSemPlatformInt(160500));
