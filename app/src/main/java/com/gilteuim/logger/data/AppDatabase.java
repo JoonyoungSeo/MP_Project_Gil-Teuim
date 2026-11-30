@@ -9,7 +9,9 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 @Database(entities = {BuildingEntity.class, FloorEntity.class, LobbyEntity.class,
-        SessionEntity.class, EventEntity.class}, version = 2, exportSchema = true)
+        SessionEntity.class, EventEntity.class,
+        FacilityEntity.class, LobbyFingerprintEntity.class, RideCandidateEntity.class},
+        version = 3, exportSchema = true)
 public abstract class AppDatabase extends RoomDatabase {
     public abstract AppDao dao();
 
@@ -23,12 +25,78 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    static final Migration MIGRATION_2_3 = new Migration(2, 3) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE building ADD COLUMN latitude REAL");
+            db.execSQL("ALTER TABLE building ADD COLUMN longitude REAL");
+            db.execSQL("ALTER TABLE building ADD COLUMN geofenceRadiusM REAL NOT NULL DEFAULT 200.0");
+            db.execSQL("ALTER TABLE building ADD COLUMN geofenceEnabled INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE building ADD COLUMN hpaPerFloor REAL NOT NULL DEFAULT -0.42");
+
+            db.execSQL("CREATE TABLE IF NOT EXISTS `facility` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`buildingId` INTEGER NOT NULL, "
+                    + "`kind` TEXT, "
+                    + "`name` TEXT, "
+                    + "`floorLabel` TEXT, "
+                    + "`lobbyName` TEXT, "
+                    + "`floorsServedCsv` TEXT, "
+                    + "`confirmCount` INTEGER NOT NULL, "
+                    + "`lastUsedWallMs` INTEGER NOT NULL, "
+                    + "`createdWallMs` INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_facility_buildingId` ON `facility` (`buildingId`)");
+
+            db.execSQL("CREATE TABLE IF NOT EXISTS `lobby_fingerprint` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`buildingId` INTEGER NOT NULL, "
+                    + "`facilityId` INTEGER NOT NULL, "
+                    + "`floorLabel` TEXT, "
+                    + "`lobbyName` TEXT, "
+                    + "`apIdsCsv` TEXT, "
+                    + "`magMedian` REAL NOT NULL, "
+                    + "`magIqr` REAL NOT NULL, "
+                    + "`createdWallMs` INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lobby_fingerprint_buildingId` ON `lobby_fingerprint` (`buildingId`)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_lobby_fingerprint_facilityId` ON `lobby_fingerprint` (`facilityId`)");
+
+            db.execSQL("CREATE TABLE IF NOT EXISTS `ride_candidate` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`candidateUid` TEXT, "
+                    + "`sessionId` TEXT, "
+                    + "`buildingId` INTEGER NOT NULL, "
+                    + "`buildingName` TEXT, "
+                    + "`predictedKind` TEXT, "
+                    + "`confirmedKind` TEXT, "
+                    + "`status` TEXT, "
+                    + "`tStartNs` INTEGER NOT NULL, "
+                    + "`tEndNs` INTEGER NOT NULL, "
+                    + "`detectedWallMs` INTEGER NOT NULL, "
+                    + "`confidence` REAL NOT NULL, "
+                    + "`fromFloor` TEXT, "
+                    + "`toFloor` TEXT, "
+                    + "`deltaFloors` INTEGER NOT NULL, "
+                    + "`direction` TEXT, "
+                    + "`lobbyName` TEXT, "
+                    + "`isNewLobby` INTEGER NOT NULL, "
+                    + "`matchedFacilityId` INTEGER NOT NULL, "
+                    + "`apIdsCsv` TEXT, "
+                    + "`magMedian` REAL NOT NULL, "
+                    + "`magIqr` REAL NOT NULL, "
+                    + "`deltaPressureHpa` REAL NOT NULL, "
+                    + "`notificationId` INTEGER NOT NULL, "
+                    + "`eventId` TEXT)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ride_candidate_buildingId` ON `ride_candidate` (`buildingId`)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_ride_candidate_status` ON `ride_candidate` (`status`)");
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_ride_candidate_candidateUid` ON `ride_candidate` (`candidateUid`)");
+        }
+    };
+
     public static AppDatabase get(Context c) {
         if (INSTANCE == null) {
             synchronized (AppDatabase.class) {
                 if (INSTANCE == null) {
                     INSTANCE = Room.databaseBuilder(c.getApplicationContext(), AppDatabase.class, "gilteuim.db")
-                            .addMigrations(MIGRATION_1_2)
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                             .allowMainThreadQueries() // 소량 메타데이터만 저장; 고속 원자료는 파일
                             .build();
                 }

@@ -48,6 +48,12 @@ public final class WifiScanner {
     /** 첫 쓰기 실패 시 1회 호출(서비스가 수집을 중단하고 알린다). */
     public volatile Runnable errorHook;
 
+    /** 실시간 감지 모드용 선택적 Wi-Fi 관측 콜백(기본 null: 수집 모드 동작 변경 없음). */
+    public interface ObsListener {
+        void onObservation(long tRecvNs, long tSeenUs, String apId, int rssiDbm);
+    }
+    public volatile ObsListener obsListener;
+
     private void fail() {
         if (!writeFailed) {
             writeFailed = true;
@@ -175,16 +181,23 @@ public final class WifiScanner {
         lastResultRecvNs = recv;
         writeScan(id, reqNs, recv, source, updated, status);
         if (list != null) {
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = wifiOut != null ? new StringBuilder() : null;
+            ObsListener ol = obsListener;
             for (ScanResult r : list) {
                 String bssid = r.BSSID;
                 if (bssid == null) continue;
-                boolean mc = Boolean.TRUE.equals(is80211mc(r));
-                sb.append(Csv.wifiRow(id, recv, r.timestamp, hasher.hash(bssid), r.level, r.frequency, mc));
+                String apId = hasher.hash(bssid);
+                if (ol != null) ol.onObservation(recv, r.timestamp, apId, r.level);
+                if (sb != null) {
+                    boolean mc = Boolean.TRUE.equals(is80211mc(r));
+                    sb.append(Csv.wifiRow(id, recv, r.timestamp, apId, r.level, r.frequency, mc));
+                }
                 wifiRows++;
             }
-            synchronized (wifiOut) {
-                try { wifiOut.write(sb.toString()); wifiOut.flush(); } catch (IOException e) { fail(); }
+            if (wifiOut != null && sb != null) {
+                synchronized (wifiOut) {
+                    try { wifiOut.write(sb.toString()); wifiOut.flush(); } catch (IOException e) { fail(); }
+                }
             }
         }
     }
@@ -195,6 +208,7 @@ public final class WifiScanner {
 
     private void writeScan(long id, long reqNs, long recvNs, String source, boolean updated, String status) {
         scanRecords++;
+        if (scansOut == null) return;
         synchronized (scansOut) {
             try { scansOut.write(Csv.scanRow(id, reqNs, recvNs, source, updated, status)); scansOut.flush(); }
             catch (IOException e) { fail(); }

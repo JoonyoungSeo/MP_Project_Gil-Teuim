@@ -156,3 +156,13 @@ tools/validate_session.py
 - 종료가 수락된 뒤에는 [시작]/[끝]/[로비 도착]/[세션 종료] 가 모두 비활성화되고 서비스도 마킹 명령을 무시한다. 종료 중 처음 드러난 쓰기 실패도 알림/대화상자로 한 번 알린다.
 - `validate_session.py` 는 ZIP/폴더 로딩 중 UTF-8·CRC 오류를 해당 세션에만 기록하고 나머지를 계속 검증하며, 열 수 없는 입력은 입력 경로 이름으로 보고한다.
 - 복구 시 `session.json` 이 없거나 읽을 수 없으면 Room 에 남은 값으로 필수 키를 재구성한다(`metadata_reconstructed=true`, 알 수 없는 `device/sensors/wake_lock_used/permissions` 등은 null/빈 값으로 `unavailable_fields` 에 명시). 검증기는 이를 WARN 으로 알린다.
+
+## 실시간 탑승 감지 · 확인 알림 · 시설 기록 · 지오펜스 통합
+기존 현장 수집 모드(`CollectionService`, `CollectActivity`, 파일 포맷)를 그대로 유지한 채, 아래 기능을 별도 서비스·화면·Room v3 스키마로 통합했다.
+
+- **개발 빌드 패키지 분리**: `debug` 빌드는 `applicationIdSuffix ".detect"`(앱 이름 `길트임 감지(개발)`)로 설치되어 기존 현장 수집 앱(`com.gilteuim.logger`)과 데이터·DB·알림을 공유하거나 덮어쓰지 않는다.
+- **실시간 감지 엔진 (`detect/engine/`)**: `analysis/export_model.py`(schema v2)가 내보낸 `app/src/main/assets/model_export.json` 을 읽어 100 Hz 인과 전처리(>0.5 s 공백 결측), 70차원 특징(중력 정렬 + 상대 기압 + 8 s 과거 문맥), 로지스틱 회귀(및 선택적 GBM) 추론, 사건 디코딩(`decoding.py` 동치), 층·로비 재식별(`reid.py` 동치: Δ기압 층 추정 + 승차 전 15 s 신선 Wi-Fi 상위 5 AP Jaccard + 승차 전 2 s 자기장 중앙값/IQR)을 순수 Java로 실행한다. 현재 assets 에는 합성 더미 모델이 들어 있으며, 최종 확정 모델이 나오면 `model_export.json` 파일만 교체하면 된다.
+- **일치 검증 (JUnit)**: `DetectionEngineParityTest` 가 분석 파이프라인 참조 벡터(`java_reference_vectors.json`, `raw_stream_reference.json`, `decoding_reference.json`, `gbm_reference_vectors.json`)와 Java 출력이 허용 오차(특징 1e-6, 확률 1e-5) 이내로 일치함을 검증한다(실측 창당 ~1 ms, 2초 출력 주기 대비 여유).
+- **확인 알림 & 시설 기록**: 사건 1건당 알림 1개([맞아요] / [반대 수단] / [아니에요] 명시적 `FLAG_IMMUTABLE` BroadcastReceiver + `goAsync`, 본문 탭 → `RideConfirmActivity`). 미응답·알림 권한 거절 시 앱 내 `건물별 시설 기록`(`FacilitiesActivity` → `BuildingDetailActivity`)의 미확정 섹션에서 확인 가능. 확인된 탑승만 건물별 엘리베이터 N대·에스컬레이터 M대로 집계되며, 시설 이름/위치 변경·병합·삭제를 지원한다.
+- **지오펜스 & 수동 시작**: 건물 사전에 위도·경도·반경(기본 200 m, "현재 위치로 채우기" 포함)을 저장하면 `GeofencingClient`(`FLAG_MUTABLE` 명시적 PendingIntent)로 등록되고 재부팅 후 자동 재등록된다. ENTER 시 백그라운드 위치 권한이 있으면 `location` FGS 감지 자동 시작, 없으면 진입 안내 알림(탭 → 전경 시작). EXIT 또는 15분 무이동 시 자동 종료. 지오펜스 지연에 대비해 홈의 "지금 감지 시작" 버튼과 빠른 설정 타일(`DetectTileService`)을 제공한다.
+- **감지 모드 원자료 보존(기본 켬)**: 설정에서 끌 수 있으며, 켜져 있으면 수집기와 같은 포맷(`split_role=dev`, `session_mode=detect`, 알림 응답 라벨 `source=notification`)으로 저장된다. `tools/validate_session.py` 도 `source=notification` 을 허용한다.

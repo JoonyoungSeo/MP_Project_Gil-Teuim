@@ -27,7 +27,7 @@ EVENTS_HEADER = ["event_id", "t_start_ns", "t_end_ns", "kind", "from_floor", "to
 SENSOR_TYPES = {"ACC": 3, "GYR": 3, "MAG": 3, "GRV": 4, "PRS": 1}
 REQUESTED_HZ = {"ACC": 100, "GYR": 100, "MAG": 100, "GRV": 100, "PRS": 10}
 KINDS = {"elevator", "escalator", "moving_walk", "stairs", "wait", "pass", "ordinary", "deleted"}
-SOURCES = {"button", "sync_audio_edit", "edit"}
+SOURCES = {"button", "sync_audio_edit", "edit", "notification"}
 SESSION_KEYS = ["schema_version", "session_id", "building_id", "start_floor", "start_lobby", "carry",
                 "start_kst", "start_wall_ms", "start_elapsed_ns", "end_elapsed_ns", "device",
                 "sensors", "wake_lock_used", "permissions", "end_status", "split_role"]

@@ -32,6 +32,22 @@ public final class AppState {
     public static volatile String errorMsg = null;
     public static volatile int lobbyMarkCount = 0;
 
+    // 실시간 감지 서비스 상태 (UI / 빠른 설정 타일 읽기 전용)
+    public static volatile boolean detecting = false;
+    public static volatile boolean detectStopping = false;
+    public static volatile long detectBuildingId = -1;
+    public static volatile String detectBuildingName = "";
+    public static volatile String detectTrigger = "";
+    public static volatile long detectStartElapsedNs = 0;
+    public static volatile int detectWindows = 0;
+    public static volatile int detectCandidates = 0;
+    public static volatile double detectLastInferMs = 0;
+    public static volatile double detectMaxInferMs = 0;
+    public static volatile double detectProbEv = 0;
+    public static volatile double detectProbEs = 0;
+    public static volatile String detectSessionId = null;
+    public static volatile String detectStatusMsg = "";
+
     public static void install(Application app) {
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityStarted(@NonNull Activity a) { visible++; }

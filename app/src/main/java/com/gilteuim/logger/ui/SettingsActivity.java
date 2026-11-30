@@ -31,6 +31,11 @@ public class SettingsActivity extends BaseActivity {
         MaterialSwitch bp = findViewById(R.id.sw_beep);
         bp.setChecked(Prefs.beep(this));
         bp.setOnCheckedChangeListener((v, c) -> Prefs.sp(this).edit().putBoolean(Prefs.K_BEEP, c).apply());
+        MaterialSwitch rawSw = findViewById(R.id.sw_detect_save_raw);
+        rawSw.setChecked(Prefs.detectSaveRaw(this));
+        rawSw.setOnCheckedChangeListener((v, c) -> Prefs.sp(this).edit().putBoolean(Prefs.K_DETECT_SAVE_RAW, c).apply());
+        findViewById(R.id.btn_bg_loc_settings).setOnClickListener(v ->
+                BuildingDialog.showBackgroundLocationRationale(this));
 
         TextInputEditText oneui = findViewById(R.id.oneui_manual);
         String auto = DeviceInfo.oneUiAuto();
@@ -53,5 +58,9 @@ public class SettingsActivity extends BaseActivity {
         super.onResume();
         ((TextView) findViewById(R.id.battery_state)).setText("현재 절전 예외: "
                 + (DeviceInfo.ignoringBatteryOptimizations(this) ? "예(제한 없음)" : "아니오"));
+        ((TextView) findViewById(R.id.bg_loc_state)).setText("현재 상태: "
+                + (DeviceInfo.hasBackgroundLocationPermission(this)
+                ? "항상 허용됨 (지오펜스 진입 시 자동 시작)"
+                : "미허용 (지오펜스 진입 시 알림으로 시작 제안)"));
     }
 }

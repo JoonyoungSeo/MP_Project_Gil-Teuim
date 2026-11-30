@@ -2,11 +2,14 @@ package com.gilteuim.logger.ui;
 
 import android.Manifest;
 import android.content.Intent;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.ArrayAdapter;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -23,24 +26,47 @@ import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.data.FloorEntity;
 import com.gilteuim.logger.data.LobbyEntity;
+import com.gilteuim.logger.detect.DetectionService;
+import com.gilteuim.logger.geofence.GeofenceManager;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.textfield.MaterialAutoCompleteTextView;
-import com.google.android.material.textfield.TextInputEditText;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class HomeActivity extends BaseActivity {
+    public static final String EXTRA_PROMPT_DETECT_BUILDING_ID = "prompt_detect_building_id";
+
     private AppDao dao;
     private List<BuildingEntity> buildings = new ArrayList<>();
     private MaterialAutoCompleteTextView buildingView, floorView, lobbyView;
     private ChipGroup carryGroup, splitGroup;
     private View banner;
+    private TextView detectStatusText;
+    private MaterialButton detectToggleBtn, facilitiesBtn;
     private BuildingEntity selected;
+    private boolean pendingDetectStart = false;
+    private long pendingDetectBuildingId = -1L;
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable detectUiTicker = new Runnable() {
+        @Override public void run() {
+            updateDetectCard();
+            if (AppState.detecting) uiHandler.postDelayed(this, 1000);
+        }
+    };
 
     private final ActivityResultLauncher<String[]> permLauncher =
-            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> afterPermissions());
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), r -> {
+                if (pendingDetectStart) {
+                    pendingDetectStart = false;
+                    launchDetectionNow(pendingDetectBuildingId);
+                } else {
+                    afterPermissions();
+                }
+            });
 
     private static final int[] SPLIT_IDS = {R.id.split_train, R.id.split_val, R.id.split_test_internal, R.id.split_test_external, R.id.split_dev};
     private static final int[] CARRY_IDS = {R.id.carry_hand_view, R.id.carry_hand_swing, R.id.carry_pocket, R.id.carry_bag};
@@ -62,22 +88,58 @@ public class HomeActivity extends BaseActivity {
         carryGroup = findViewById(R.id.carry_group);
         splitGroup = findViewById(R.id.split_group);
         banner = findViewById(R.id.running_banner);
+        detectStatusText = findViewById(R.id.detect_status_text);
+        detectToggleBtn = findViewById(R.id.btn_detect_toggle);
+        facilitiesBtn = findViewById(R.id.btn_facilities);
+
         String lastCarry = Prefs.sp(this).getString(Prefs.K_LAST_CARRY, "hand_view");
         for (int i = 0; i < CARRY_VALUES.length; i++) if (CARRY_VALUES[i].equals(lastCarry)) carryGroup.check(CARRY_IDS[i]);
 
         buildingView.setOnItemClickListener((p, v, pos, id) -> selectBuilding(buildings.get(pos)));
         findViewById(R.id.btn_building).setOnClickListener(v -> BuildingDialog.show(this, selected, this::reload));
         ((MaterialButton) findViewById(R.id.btn_start)).setOnClickListener(v -> onStartClicked());
+        detectToggleBtn.setOnClickListener(v -> onDetectToggleClicked());
+        facilitiesBtn.setOnClickListener(v -> startActivity(new Intent(this, FacilitiesActivity.class)));
         findViewById(R.id.btn_sessions).setOnClickListener(v -> startActivity(new Intent(this, SessionsActivity.class)));
         findViewById(R.id.btn_diag).setOnClickListener(v -> startActivity(new Intent(this, DiagnosticsActivity.class)));
         findViewById(R.id.btn_settings).setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
         banner.setOnClickListener(v -> startActivity(new Intent(this, CollectActivity.class)));
+
+        handleGeofencePromptIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleGeofencePromptIntent(intent);
+    }
+
+    private void handleGeofencePromptIntent(Intent intent) {
+        if (intent == null) return;
+        long promptBldgId = intent.getLongExtra(EXTRA_PROMPT_DETECT_BUILDING_ID, -1L);
+        if (promptBldgId > 0) {
+            intent.removeExtra(EXTRA_PROMPT_DETECT_BUILDING_ID);
+            if (!AppState.detecting && !AppState.collecting) {
+                requestStartDetection(promptBldgId);
+            }
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
         banner.setVisibility(AppState.collecting ? View.VISIBLE : View.GONE);
         reload();
+        updateDetectCard();
+        uiHandler.removeCallbacks(detectUiTicker);
+        if (AppState.detecting) uiHandler.postDelayed(detectUiTicker, 1000);
+        if (DeviceInfo.hasLocationPermission(this)) {
+            GeofenceManager.syncAll(this, null);
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        uiHandler.removeCallbacks(detectUiTicker);
     }
 
     private void reload() {
@@ -116,8 +178,82 @@ public class HomeActivity extends BaseActivity {
         return e.code != null ? e.code : com.gilteuim.logger.core.SplitRole.customCode(e.id);
     }
 
+    // ---- 실시간 감지 토글 ----
+    private void onDetectToggleClicked() {
+        if (AppState.detecting) {
+            startService(new Intent(this, DetectionService.class)
+                    .setAction(DetectionService.ACTION_STOP)
+                    .putExtra(DetectionService.EXTRA_STOP_REASON, "user_stop"));
+            uiHandler.postDelayed(this::updateDetectCard, 400);
+            return;
+        }
+        if (selected == null) { Toast.makeText(this, R.string.need_building, Toast.LENGTH_SHORT).show(); return; }
+        requestStartDetection(selected.id);
+    }
+
+    private void requestStartDetection(long buildingId) {
+        if (AppState.collecting || com.gilteuim.logger.diag.DiagState.running) {
+            Toast.makeText(this, R.string.detect_blocked_busy, Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<String> need = new ArrayList<>();
+        for (String p : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.POST_NOTIFICATIONS}) {
+            if (!DeviceInfo.has(this, p)) need.add(p);
+        }
+        if (need.isEmpty()) {
+            launchDetectionNow(buildingId);
+        } else {
+            pendingDetectStart = true;
+            pendingDetectBuildingId = buildingId;
+            permLauncher.launch(need.toArray(new String[0]));
+        }
+    }
+
+    private void launchDetectionNow(long buildingId) {
+        Prefs.sp(this).edit().putLong(Prefs.K_LAST_BUILDING, buildingId).apply();
+        Intent i = new Intent(this, DetectionService.class)
+                .setAction(DetectionService.ACTION_START)
+                .putExtra(DetectionService.EXTRA_BUILDING_ID, buildingId)
+                .putExtra(DetectionService.EXTRA_START_FLOOR, floorView.getText().toString().trim())
+                .putExtra(DetectionService.EXTRA_TRIGGER, "manual");
+        if (DeviceInfo.hasLocationPermission(this)) startForegroundService(i); else startService(i);
+        uiHandler.postDelayed(() -> {
+            updateDetectCard();
+            if (AppState.detecting) uiHandler.postDelayed(detectUiTicker, 1000);
+        }, 400);
+    }
+
+    private void updateDetectCard() {
+        int pending = dao.countAllPendingCandidates();
+        facilitiesBtn.setText(pending > 0
+                ? (getString(R.string.facilities) + " (" + pending + ")")
+                : getString(R.string.facilities));
+
+        if (AppState.detecting) {
+            long sec = Math.max(0L, (SystemClock.elapsedRealtimeNanos() - AppState.detectStartElapsedNs) / 1_000_000_000L);
+            String t = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
+            detectStatusText.setText(getString(R.string.detect_card_running,
+                    AppState.detectBuildingName, t, AppState.detectWindows,
+                    AppState.detectCandidates, AppState.detectLastInferMs));
+            detectToggleBtn.setText(R.string.detect_stop);
+        } else {
+            detectStatusText.setText(R.string.detect_card_idle);
+            detectToggleBtn.setText(R.string.detect_start_now);
+        }
+        if (AppState.detectStatusMsg != null && !AppState.detectStatusMsg.isEmpty()) {
+            Toast.makeText(this, AppState.detectStatusMsg, Toast.LENGTH_LONG).show();
+            AppState.detectStatusMsg = "";
+        }
+    }
+
+    // ---- 기존 수집 모드 시작 (변경 없음, 감지 실행 중 충돌 방지 체크만 추가) ----
     private void onStartClicked() {
         if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
+        if (AppState.detecting) {
+            Toast.makeText(this, "실시간 감지가 실행 중입니다. 먼저 감지를 중지한 뒤 수집을 시작하세요.", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (selected == null) { Toast.makeText(this, R.string.need_building, Toast.LENGTH_SHORT).show(); return; }
         if (com.gilteuim.logger.diag.DiagState.running) { // 진단과 수집은 동시에 실행하지 않는다(배터리·센서 측정 오염 방지)
             Toast.makeText(this, R.string.diag_running_blocked, Toast.LENGTH_LONG).show();
@@ -128,6 +264,7 @@ public class HomeActivity extends BaseActivity {
                 Manifest.permission.POST_NOTIFICATIONS}) {
             if (!DeviceInfo.has(this, p)) need.add(p);
         }
+        pendingDetectStart = false;
         if (need.isEmpty()) afterPermissions(); else permLauncher.launch(need.toArray(new String[0]));
     }
 

@@ -51,6 +51,12 @@ public final class SensorRecorder implements SensorEventListener2 {
     /** 이벤트마다 호출되는 가벼운 훅(진단 종료 판정용). 센서 스레드에서 실행. */
     public volatile Runnable eventHook;
 
+    /** 실시간 감지 모드용 선택적 샘플 콜백(기본 null: 수집 모드 동작 변경 없음). 센서 스레드에서 실행. */
+    public interface SampleListener {
+        void onSample(int sensorIdx, long tEventNs, long tRecvNs, float v0, float v1, float v2, float v3);
+    }
+    public volatile SampleListener sampleListener;
+
     public SensorRecorder(SensorManager sm, java.io.Writer out, long maxReportLatencyUs) {
         this(sm, out, maxReportLatencyUs, true);
     }
@@ -140,6 +146,15 @@ public final class SensorRecorder implements SensorEventListener2 {
         Runnable hook = eventHook;
         if (hook != null) hook.run();
         if (out != null) Csv.sensorRow(buf, NAMES[idx], e.timestamp, recv, e.values, NCOMP[idx], e.accuracy);
+        SampleListener sl = sampleListener;
+        if (sl != null) {
+            float v0 = e.values.length > 0 ? e.values[0] : 0f;
+            float v1 = e.values.length > 1 ? e.values[1] : 0f;
+            float v2 = e.values.length > 2 ? e.values[2] : 0f;
+            float v3 = e.values.length > 3 ? e.values[3]
+                    : (idx == 3 ? (float) com.gilteuim.logger.detect.engine.CausalPreprocessor.reconstructQw(v0, v1, v2) : 0f);
+            sl.onSample(idx, e.timestamp, recv, v0, v1, v2, v3);
+        }
     }
 
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
