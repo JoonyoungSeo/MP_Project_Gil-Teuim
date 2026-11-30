@@ -1,3 +1,9 @@
+# Android / Gradle
+local.properties
+.gradle/
+build/
+*.iml
+
 # Python / virtual environment
 .venv/
 venv/
@@ -9,7 +15,6 @@ __pycache__/
 htmlcov/
 *.egg-info/
 dist/
-build/
 
 # OS / IDE
 .DS_Store
@@ -18,9 +23,9 @@ build/
 *.swp
 
 # Data, exports, and generated reports (never commit raw data or run outputs)
+captures/
 data/
 raw_data/
-captures/
 outputs/
 reports/
 out/
