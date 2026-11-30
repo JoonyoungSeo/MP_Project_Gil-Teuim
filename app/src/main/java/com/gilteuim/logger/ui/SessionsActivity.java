@@ -131,9 +131,9 @@ public class SessionsActivity extends BaseActivity {
         io.execute(() -> {
             String err = null;
             try {
+                // Room 에 확정된 늦은 알림 확인·편집 이벤트를 빠짐없이 포함하기 위해 내보내기 직전 events.csv 를 직렬 재생성한다.
                 for (String sid : selectedIds) {
-                    if (com.gilteuim.logger.detect.FacilityManager.isSessionEventsDirty(this, sid)
-                            && !com.gilteuim.logger.detect.FacilityManager.writeSessionEventsLocked(this, sid)) {
+                    if (!com.gilteuim.logger.detect.FacilityManager.writeSessionEventsLocked(this, sid)) {
                         throw new java.io.IOException("events.csv 동기화 실패: " + sid);
                     }
                 }

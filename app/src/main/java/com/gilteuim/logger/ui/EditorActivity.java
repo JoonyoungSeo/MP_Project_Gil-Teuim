@@ -234,7 +234,7 @@ public class EditorActivity extends BaseActivity {
         cur.revision = EventRevisions.nextRevision(allRevs, cur.eventId);
         cur.rowId = 0;
         dao.insertEvent(cur);
-        try { SessionFiles.writeEvents(new File(session.folderPath), dao.events(session.sessionId)); }
+        try { SessionFiles.writeEventsLocked(new File(session.folderPath), () -> dao.events(session.sessionId)); }
         catch (IOException e) { Toast.makeText(this, "events.csv 쓰기 실패: " + e.getMessage(), Toast.LENGTH_LONG).show(); }
         String id = cur.eventId;
         reload(delete ? null : id);
@@ -254,7 +254,7 @@ public class EditorActivity extends BaseActivity {
         e.carry = session.carry == null ? "" : session.carry;
         e.source = "edit";
         dao.insertEvent(e);
-        try { SessionFiles.writeEvents(new File(session.folderPath), dao.events(session.sessionId)); } catch (IOException ignored) { }
+        try { SessionFiles.writeEventsLocked(new File(session.folderPath), () -> dao.events(session.sessionId)); } catch (IOException ignored) { }
         reload(e.eventId);
     }
 

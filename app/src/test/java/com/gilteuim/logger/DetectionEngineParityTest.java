@@ -481,6 +481,37 @@ public class DetectionEngineParityTest {
         assertEquals(202L, rc.matchedFacilityId);
     }
 
+    /** 11. 기압계 미탑재(기압 샘플 없음) 시 도착층(toFloor)을 1->1 로 임의 생성하지 않고 비워 둠을 검증. */
+    @Test public void missingBarometerLeavesDestinationFloorEmpty() throws Exception {
+        // 9축+중력 모델이 없어도 기본 모델로 기압 없는 엘리베이터 후보를 강제 확인하기 위해
+        // 기압 없는 스트림을 주입하고(확률은 더미 모델 임계에 따라 다를 수 있으므로 기압 없는 경우만 검증)
+        ModelSpec baseModel = ModelSpec.fromJson(readAssetModel());
+        // 기압 0개 + 나머지 정상 스트림으로 후보가 나올 때 toFloor 가 비어 있어야 함:
+        // 임계치를 낮춘 디코딩 파라미터로 모델 JSON 을 생성해 기압계 부재 경로를 직접 검증한다.
+        JSONObject mObj = new JSONObject(readAssetModel());
+        mObj.getJSONObject("decoding").put("prob_threshold_elevator", 0.0);
+        mObj.getJSONObject("decoding").put("prob_threshold_escalator", 1.1);
+        ModelSpec alwaysEv = ModelSpec.fromJson(mObj.toString());
+
+        RealTimeDetector det = new RealTimeDetector(alwaysEv);
+        det.setBuildingContext(-0.42, "1", Arrays.asList("B1", "1", "2", "3"), Collections.emptyList());
+
+        long t0 = 90_000_000_000L;
+        for (int i = 0; i <= 1000; i++) {
+            long t = t0 + i * 10_000_000L;
+            det.onSensorSample(RealTimeDetector.SENSOR_ACC, t, t + 1_000_000L, 0.0, 0.0, 9.80665, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GYR, t, t + 1_000_000L, 0.0, 0.0, 0.0, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_MAG, t, t + 1_000_000L, 45.0, 0.0, 0.0, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GRV, t, t + 1_000_000L, 0.0, 0.0, 0.0, 1.0);
+            // PRS 샘플을 전혀 넣지 않음(기압계 없는 기기 시뮬레이션)
+        }
+        RealTimeDetector.RideCandidate rc = det.flush();
+        assertNotNull(rc);
+        assertEquals("1", rc.fromFloor);
+        assertEquals("Destination floor must stay empty when barometer delta is unavailable", "", rc.toFloor);
+        assertTrue("deltaPressureHpa must be NaN when barometer is absent", Double.isNaN(rc.deltaPressureHpa));
+    }
+
     private static void readVec(JSONArray arr, double[] out) throws Exception {
         for (int c = 0; c < out.length; c++) {
             out[c] = arr.isNull(c) ? Double.NaN : arr.getDouble(c);

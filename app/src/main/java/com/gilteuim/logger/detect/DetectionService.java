@@ -70,6 +70,7 @@ public class DetectionService extends Service {
 
     public static final String ACTION_START = "com.gilteuim.logger.detect.START";
     public static final String ACTION_STOP = "com.gilteuim.logger.detect.STOP";
+    public static final String ACTION_GEOFENCE_EXIT = "com.gilteuim.logger.detect.GEOFENCE_EXIT";
     public static final String ACTION_REFRESH_TEMPLATES = "com.gilteuim.logger.detect.REFRESH_TEMPLATES";
 
     public static final String EXTRA_BUILDING_ID = "building_id";
@@ -84,6 +85,9 @@ public class DetectionService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Object detectorLock = new Object();
+    /** 활성 감지 중 진입한 겹치는 지오펜스 건물 ID 목록(현재 건물 EXIT 시 남아 있으면 이어서 감지 시작). */
+    private final java.util.LinkedHashSet<Long> queuedGeofenceBuildings = new java.util.LinkedHashSet<>();
+    private volatile boolean allowGeofenceHandoff = false;
 
     private AppDao dao;
     private BuildingEntity building;
@@ -145,14 +149,33 @@ public class DetectionService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String a = intent == null ? null : intent.getAction();
         if (ACTION_START.equals(a)) {
-            if (!AppState.detecting) startDetection(intent);
+            if (!AppState.detecting && !stopping) {
+                startDetection(intent);
+            } else if ("geofence".equals(intent.getStringExtra(EXTRA_TRIGGER))) {
+                long bId = intent.getLongExtra(EXTRA_BUILDING_ID, -1L);
+                if (bId > 0 && (building == null || bId != building.id)) {
+                    synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.add(bId); }
+                    Log.i(TAG, "Queued overlapping geofence ENTER for building #" + bId);
+                }
+            }
+        } else if (ACTION_GEOFENCE_EXIT.equals(a)) {
+            long bId = intent.getLongExtra(EXTRA_BUILDING_ID, -1L);
+            synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.remove(bId); }
+            if (AppState.detecting && building != null && bId == building.id) {
+                allowGeofenceHandoff = true;
+                finishDetection("geofence_exit", false);
+            }
         } else if (ACTION_STOP.equals(a)) {
             String reason = intent.getStringExtra(EXTRA_STOP_REASON);
+            if (!"geofence_exit".equals(reason)) {
+                allowGeofenceHandoff = false;
+                synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.clear(); }
+            }
             finishDetection(reason == null ? "user_stop" : reason, false);
         } else if (ACTION_REFRESH_TEMPLATES.equals(a)) {
             refreshTemplatesAsync();
         }
-        if (!AppState.detecting && !foregroundStarted) stopSelf(startId);
+        if (!AppState.detecting && !foregroundStarted && !stopping) stopSelf(startId);
         return START_NOT_STICKY;
     }
 
@@ -453,9 +476,37 @@ public class DetectionService extends Service {
         AppState.detecting = false;
         AppState.detectStopping = false;
         AppState.detectSessionId = null;
+        stopping = false;
         rawSession = null;
         rawFiles = null;
         synchronized (detectorLock) { detector = null; }
+
+        long nextBldgId = -1L;
+        if (allowGeofenceHandoff) {
+            allowGeofenceHandoff = false;
+            synchronized (queuedGeofenceBuildings) {
+                java.util.Iterator<Long> it = queuedGeofenceBuildings.iterator();
+                while (it.hasNext()) {
+                    long candId = it.next();
+                    it.remove();
+                    BuildingEntity b = dao != null ? dao.building(candId) : null;
+                    if (b != null && b.geofenceEnabled) {
+                        nextBldgId = candId;
+                        break;
+                    }
+                }
+            }
+        }
+        if (nextBldgId > 0) {
+            Log.i(TAG, "Handing off detection to overlapping entered building #" + nextBldgId);
+            Intent next = new Intent(this, DetectionService.class)
+                    .setAction(ACTION_START)
+                    .putExtra(EXTRA_BUILDING_ID, nextBldgId)
+                    .putExtra(EXTRA_TRIGGER, "geofence");
+            startDetection(next);
+            return;
+        }
+
         if (foregroundStarted) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         foregroundStarted = false;
         DetectTileService.requestRefresh(getApplicationContext());

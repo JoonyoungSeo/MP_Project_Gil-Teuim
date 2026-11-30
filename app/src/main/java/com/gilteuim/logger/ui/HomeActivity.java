@@ -231,13 +231,17 @@ public class HomeActivity extends BaseActivity {
             Toast.makeText(this, AppState.detectStatusMsg, Toast.LENGTH_LONG).show();
             AppState.detectStatusMsg = "";
         }
+        if (AppState.errorMsg != null && !AppState.errorMsg.isEmpty()) {
+            Toast.makeText(this, AppState.errorMsg, Toast.LENGTH_LONG).show();
+            AppState.errorMsg = null;
+        }
     }
 
     // ---- 기존 수집 모드 시작 (변경 없음, 감지 실행 중 충돌 방지 체크만 추가) ----
     private void onStartClicked() {
         if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
-        if (AppState.detecting) {
-            Toast.makeText(this, "실시간 감지가 실행 중입니다. 먼저 감지를 중지한 뒤 수집을 시작하세요.", Toast.LENGTH_LONG).show();
+        if (AppState.detecting || AppState.detectStopping) {
+            Toast.makeText(this, R.string.detect_blocked_collect, Toast.LENGTH_LONG).show();
             return;
         }
         if (selected == null) { Toast.makeText(this, R.string.need_building, Toast.LENGTH_SHORT).show(); return; }
@@ -254,6 +258,14 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void afterPermissions() {
+        if (AppState.detecting || AppState.detectStopping) {
+            Toast.makeText(this, R.string.detect_blocked_collect, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (com.gilteuim.logger.diag.DiagState.running) {
+            Toast.makeText(this, R.string.diag_running_blocked, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (DeviceInfo.hasLocationPermission(this) && !DeviceInfo.locationEnabled(this)) {
             new AlertDialog.Builder(this).setTitle(R.string.loc_off_title).setMessage(R.string.loc_off_msg)
                     .setPositiveButton(R.string.open_settings, (d, w) -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)))

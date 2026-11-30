@@ -30,9 +30,6 @@ import java.util.UUID;
  * 로비 지문 학습·시설 병합/이름변경/삭제·감지 세션 events.csv(source=notification) 동기화를 담당한다.
  */
 public final class FacilityManager {
-    /** DetectionService 종료 쓰기와 알림 확인 쓰기가 같은 events.csv.tmp 를 경합하지 않도록 직렬화하는 잠금. */
-    private static final Object EVENTS_FILE_LOCK = new Object();
-
     private FacilityManager() {}
 
     /**
@@ -299,12 +296,12 @@ public final class FacilityManager {
     }
 
     /**
-     * 세션의 최신 Room 이벤트를 {@code events.csv} 에 직렬화해 원자적으로 쓴다.
+     * 세션의 최신 Room 이벤트를 {@code SessionFiles.EVENTS_LOCK} 안에서 직렬화해 {@code events.csv} 로 원자적 교체한다.
      * 쓰기에 실패하면 해당 세션 ID를 dirty 목록에 기록해 앱 재시작·내보내기 전 자동 재시도한다.
      */
     public static boolean writeSessionEventsLocked(Context ctx, String sessionId) {
         if (sessionId == null || sessionId.isEmpty()) return true;
-        synchronized (EVENTS_FILE_LOCK) {
+        synchronized (SessionFiles.EVENTS_LOCK) {
             AppDao dao = AppDatabase.get(ctx).dao();
             SessionEntity s = dao.session(sessionId);
             if (s == null || s.folderPath == null || s.folderPath.isEmpty()) {

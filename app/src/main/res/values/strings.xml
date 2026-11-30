@@ -104,6 +104,7 @@
     <string name="detect_start_now">지금 감지 시작</string>
     <string name="detect_running_short">감지 중</string>
     <string name="detect_blocked_busy">수집 또는 진단이 실행 중입니다. 먼저 종료하세요.</string>
+    <string name="detect_blocked_collect">실시간 감지가 실행 중입니다. 먼저 감지를 중지한 뒤 수집을 시작하세요.</string>
     <string name="detect_card_title">실시간 탑승 감지</string>
     <string name="detect_card_idle">지오펜스 진입 또는 아래 버튼으로 실시간 감지를 시작합니다.</string>
     <string name="detect_card_running">%1$s 감지 중 · %2$s · 창 %3$d · 후보 %4$d건 · 추론 %5$.1fms</string>

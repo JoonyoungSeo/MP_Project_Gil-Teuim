@@ -340,8 +340,11 @@ public final class RealTimeDetector {
             }
         } else if (!refFloorLabel.isEmpty()) {
             fromFloor = refFloorLabel;
-            Integer fi = LobbyReIdEngine.parseFloorNumber(fromFloor);
-            if (fi != null) toFloor = LobbyReIdEngine.formatFloorNumber(fi + deltaFloors, knownFloorLabels);
+            // 기압계 미탑재 등으로 Δ기압이 결측(NaN)이면 도착층을 임의로 발명하지 않고 비워 둔다.
+            if (Double.isFinite(deltaP)) {
+                Integer fi = LobbyReIdEngine.parseFloorNumber(fromFloor);
+                if (fi != null) toFloor = LobbyReIdEngine.formatFloorNumber(fi + deltaFloors, knownFloorLabels);
+            }
         }
 
         List<String> topAps = snap != null ? snap.topAps

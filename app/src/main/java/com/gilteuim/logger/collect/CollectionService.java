@@ -114,6 +114,21 @@ public class CollectionService extends Service {
     // ---- 시작 ----
     private void startSession(Intent in) {
         Context c = getApplicationContext();
+        // 실시간 감지 또는 진단이 실행 중이면 이중 센서·Wi-Fi 세션을 열지 않는다(권한 대화상자 중 지오펜스 진입 경쟁 방지).
+        if (AppState.detecting || AppState.detectStopping || com.gilteuim.logger.diag.DiagState.running) {
+            AppState.errorMsg = getString(R.string.detect_blocked_collect);
+            boolean locOkBusy = DeviceInfo.hasLocationPermission(c) && !in.getBooleanExtra(EXTRA_REDUCED, false);
+            if (locOkBusy) {
+                try {
+                    ensureChannel();
+                    ServiceCompat.startForeground(this, NOTIF_ID, buildNotificationBare(),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                } catch (Exception ignored) { }
+            }
+            stopSelf();
+            return;
+        }
         dao = AppDatabase.get(c).dao();
         // 사용자가 "Wi-Fi 없이 계속"을 고른 경우(EXTRA_REDUCED)에도 FGS·Wi-Fi 없이 축소 모드로 진행
         boolean locOk = DeviceInfo.hasLocationPermission(c) && !in.getBooleanExtra(EXTRA_REDUCED, false);
@@ -315,7 +330,7 @@ public class CollectionService extends Service {
         // 필수 파일(events.csv, session.json)을 모두 성공적으로 쓴 경우에만 completed 를 확정한다.
         boolean eventsOk = true;
         try {
-            SessionFiles.writeEvents(files.dir, dao.events(session.sessionId));
+            SessionFiles.writeEventsLocked(files.dir, () -> dao.events(session.sessionId));
         } catch (IOException e) {
             eventsOk = false;
             if (writeError == null) writeError = "events.csv: " + e.getMessage();
@@ -512,7 +527,7 @@ public class CollectionService extends Service {
                     }
                 }
                 try {
-                    SessionFiles.writeEvents(dir, dao.events(s.sessionId));
+                    SessionFiles.writeEventsLocked(dir, () -> dao.events(s.sessionId));
                     patchRecoveredJson(new File(dir, "session.json"), s, end);
                 } catch (Exception e) {
                     continue; // 상태를 바꾸지 않는다 → 다음 실행 때 재시도
