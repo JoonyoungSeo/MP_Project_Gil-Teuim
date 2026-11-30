@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar" android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
+        app:title="@string/home_title" />
+
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="16dp">
+
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/running_banner" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:visibility="gone" android:layout_marginBottom="12dp" android:clickable="true" android:focusable="true"
+                style="@style/Widget.Material3.CardView.Filled">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="16dp"
+                    android:text="@string/running_banner" android:textAppearance="?attr/textAppearanceTitleMedium" />
+            </com.google.android.material.card.MaterialCardView>
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/building"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/building" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:inputType="none" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_building" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/add_building" style="@style/Widget.Material3.Button.TextButton" />
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/start_floor"
+                android:layout_marginTop="8dp"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/floor" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.textfield.TextInputLayout
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:hint="@string/start_lobby"
+                android:layout_marginTop="8dp"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/lobby" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="16dp" android:text="@string/carry"
+                android:textAppearance="?attr/textAppearanceTitleSmall" />
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/carry_group" android:layout_width="match_parent" android:layout_height="wrap_content"
+                app:singleSelection="true" app:selectionRequired="true">
+                <com.google.android.material.chip.Chip android:id="@+id/carry_hand_view" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/carry_hand_view" />
+                <com.google.android.material.chip.Chip android:id="@+id/carry_hand_swing" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/carry_hand_swing" />
+                <com.google.android.material.chip.Chip android:id="@+id/carry_pocket" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/carry_pocket" />
+                <com.google.android.material.chip.Chip android:id="@+id/carry_bag" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/carry_bag" />
+            </com.google.android.material.chip.ChipGroup>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="16dp" android:text="@string/split_role"
+                android:textAppearance="?attr/textAppearanceTitleSmall" />
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/split_group" android:layout_width="match_parent" android:layout_height="wrap_content"
+                app:singleSelection="true" app:selectionRequired="true">
+                <com.google.android.material.chip.Chip android:id="@+id/split_train" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="train" />
+                <com.google.android.material.chip.Chip android:id="@+id/split_val" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="val" />
+                <com.google.android.material.chip.Chip android:id="@+id/split_test_internal" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="test_internal" />
+                <com.google.android.material.chip.Chip android:id="@+id/split_test_external" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="test_external" />
+                <com.google.android.material.chip.Chip android:id="@+id/split_dev" style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="dev" />
+            </com.google.android.material.chip.ChipGroup>
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_start" android:layout_width="match_parent" android:layout_height="72dp"
+                android:layout_marginTop="24dp" android:text="@string/start_session" android:textSize="20sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:padding="8dp">
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_sessions" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/sessions"
+            style="@style/Widget.Material3.Button.TonalButton" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_diag" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/diagnostics"
+            android:layout_marginStart="8dp" style="@style/Widget.Material3.Button.TonalButton" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_settings" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="wrap_content" android:text="@string/settings"
+            android:layout_marginStart="8dp" style="@style/Widget.Material3.Button.TonalButton" />
+    </LinearLayout>
+</LinearLayout>

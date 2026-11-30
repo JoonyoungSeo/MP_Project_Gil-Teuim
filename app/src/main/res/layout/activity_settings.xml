@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar" android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize" app:title="@string/settings_title" />
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="16dp">
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="센서 배치 지연 (maxReportLatency)" android:textAppearance="?attr/textAppearanceTitleSmall" />
+            <RadioGroup android:id="@+id/latency_group" android:layout_width="match_parent" android:layout_height="wrap_content">
+                <RadioButton android:id="@+id/lat0" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="0 (기본, 즉시 전달)" />
+                <RadioButton android:id="@+id/lat1s" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="1,000,000 µs (1초 배칭)" />
+            </RadioGroup>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="수집 세션 기본값은 D4 진단 결과로 정합니다. 변경은 다음 세션부터 적용됩니다."
+                android:textAppearance="?attr/textAppearanceBodySmall" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/sw_wakelock"
+                android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                android:text="PARTIAL_WAKE_LOCK (세션 중만, 120분 타임아웃)" />
+            <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/sw_beep"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="동기음(비프) 재생 — 세션 시작 직후/종료 직전" />
+
+            <TextView android:id="@+id/oneui_auto" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="16dp" />
+            <com.google.android.material.textfield.TextInputLayout android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:hint="One UI 버전 직접 입력 (자동 판별 실패 시)"
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
+                <com.google.android.material.textfield.TextInputEditText android:id="@+id/oneui_manual"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:inputType="text" />
+            </com.google.android.material.textfield.TextInputLayout>
+
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="16dp"
+                style="@style/Widget.Material3.CardView.Filled">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="vertical" android:padding="16dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="배터리 (One UI)" android:textAppearance="?attr/textAppearanceTitleMedium" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="화면이 꺼진 상태 수집을 위해: 설정 &gt; 앱 &gt; 길트임 로거 &gt; 배터리 &gt; '제한 없음'으로 지정하고, 설정 &gt; 배터리 &gt; 백그라운드 사용 제한에서 이 앱을 '절전 예외 앱'에 추가하세요. 자동 최적화(미사용 앱 절전)도 끄세요." />
+                    <TextView android:id="@+id/battery_state" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:layout_marginTop="8dp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_battery_app"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="앱 정보 열기 (배터리 '제한 없음')" style="@style/Widget.Material3.Button.TonalButton" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btn_battery_opt"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="배터리 최적화 예외 목록" style="@style/Widget.Material3.Button.TonalButton" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

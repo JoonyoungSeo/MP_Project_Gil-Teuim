@@ -1,0 +1,158 @@
+# 길트임 로거 — 센서 수집·라벨링 + S25 Ultra 진단 (연구용)
+
+순수 Java · XML Views + Material 3(다이내믹 컬러) · Room 2.8.5(`annotationProcessor`) · minSdk 31 / target 36 / compileSdk 37.
+명세: `LOGGER_SPEC.md`(Round 3 통합본). 이 앱은 연구용 수집기이며 감지 모델·지오펜스는 범위 밖이다.
+
+## 빌드
+```bash
+brew install openjdk@21            # JDK 가 없을 때 (sudo 불필요)
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21
+echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않음(.gitignore)
+./gradlew test assembleDebug
+# → app/build/outputs/apk/debug/app-debug.apk
+```
+필요 SDK: platform `android-37.0`, build-tools 36.0.0 이상.
+
+## 설치 / 실행 (S25 Ultra)
+1. 폰: 설정 > 개발자 옵션 > USB 디버깅 ON, USB 연결 후 허용.
+2. `~/Library/Android/sdk/platform-tools/adb devices` 에 기기가 `device` 로 보이는지 확인.
+3. `~/Library/Android/sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`
+4. 앱 실행 → 권한 허용(위치 정밀+대략, 알림). **설정 화면**에서 배터리 '제한 없음' / 절전 예외 앱 지정.
+
+## 화면
+| 화면 | 내용 |
+|---|---|
+| 홈 | 건물 선택(기본 프리셋 3개 + 사용자 추가), 시작 층/로비, 휴대 방식(hand_view/hand_swing/pocket/bag), 데이터 분할 split_role(train/val/test_internal/test_external), 세션 시작 |
+| 수집 중 | 경과·행 수·공백 수, **[로비 도착] 버튼(Wi-Fi 스캔 요청 전용)**, 종류 선택(엘리베이터/에스컬레이터/무빙워크/계단/대기/통과/일반) + 큰 [시작]/[끝], 세션 종료 |
+| 세션 | 목록·체크 → ZIP 만들기(저장 SAF / 공유 / `adb pull`), 탭 → 타임라인 편집기, 길게 누르면 삭제 |
+| 편집기 | 기압·가속도 크기 그래프(핀치 줌·드래그), 이벤트 띠 탭 선택, 경계 ±0.1/±1.0 s, 층·로비·방향·휴대·불확실도, 음성 동기 환산, 저장=revision 추가 |
+| 진단 | ① 스냅샷 ② 60초 실효 Hz ③ 화면 꺼짐 N분 ④ Wi-Fi 0·31·62·93·124초 실측 → JSON/요약 CSV ZIP |
+| 설정 | maxReportLatency(0 / 1 s), WakeLock, 동기음, One UI 직접 입력, 배터리 안내 카드·설정 인텐트 |
+
+## 한 번의 수집 흐름 (D3 인수 시나리오)
+1. 홈에서 건물을 등록하고 세션 시작 → 화면 잠금(주머니). 시작 약 2.5초 뒤 동기음, 종료 시 종료 동기음이 울린다.
+2. (주머니 모드) 폰 기본 녹음기나 다른 기기로 '승차/하차'를 말해 둔다 — 앱은 마이크를 열지 않는다.
+3. 앱에서 세션 종료 → 세션 목록 → 편집기에서 이벤트 경계·층·로비·방향 입력 / 음성 동기 입력(녹음상 동기음·발화 시각).
+4. 세션 목록에서 체크 → ZIP 만들기 → `adb pull` 또는 SAF 저장.
+5. PC: `python3 tools/validate_session.py gilteuim_xxxx.zip` → `결과: PASS`.
+
+## 건물 프리셋 · split_role · 라벨 종류
+| building_id | 이름 | 용도 | 기본 split_role |
+|---|---|---|---|
+| `inha_60th` | 인하대학교 60주년기념관 | A1: 엘리베이터·계단·대기/통과·입구 재식별 | train |
+| `inha_univ_stn` | 인하대역 | A2: 에스컬레이터(+역 엘리베이터) | train |
+| `ganseok_stn` | 간석역 | B: 미학습 외부 시험 전용 | test_external |
+| `dev_home` | 개발 테스트(집) | 개발자 동작 검증용, **연구 데이터 아님** | dev |
+- 최초 실행 시 위 3개가 건물 사전에 자동 등록된다(층·로비는 비어 있음 → 홈의 '건물 등록/수정'에서 현장 입력). 홈플러스·CGV 등은 같은 버튼으로 추가(building_id = `custom_<id>`, 기본 split_role = train).
+- `session.json` 에 `building_id`(문자열), `building_row_id`, `split_role` 이 기록된다. split_role 은 세션 시작 전 홈에서 칩으로 바꿀 수 있다.
+- 라벨 kind: `elevator / escalator / moving_walk(경사형 무빙워크) / stairs / wait / pass / ordinary` (+ 삭제 표식 `deleted`).
+  `moving_walk` 는 분석에서 3클래스 평가 시 neither 로 처리할 예정이다.
+
+## 사용자 테스트 절차서 (앱 실행·진단·수집은 사용자가 직접)
+준비물: S25 Ultra, USB 케이블, 이 저장소를 받은 Mac.
+
+**0. 설치 확인**
+1. `~/Library/Android/sdk/platform-tools/adb devices -l` → `R3CY10RKJ5B … device` 가 보여야 한다(`unauthorized` 면 폰의 'USB 디버깅 허용' 팝업 승인).
+2. 설치: `adb install -r app/build/outputs/apk/debug/app-debug.apk` → `Success`. 폰 앱 서랍에 '길트임 로거'가 있는지 확인.
+
+**1. 권한·절전 설정**
+1. 앱 실행 → 홈 화면에서 '세션 시작' 또는 진단 버튼을 처음 누를 때 권한 창: 위치 **정확한 위치 + 대략적 위치 모두 '앱 사용 중에만 허용'**, 알림 허용.
+2. 폰 위치(GPS) 설정 ON (꺼져 있으면 앱이 안내 창을 띄운다).
+3. 설정 화면 → '앱 정보 열기' → 배터리 **제한 없음**. '배터리 최적화 예외 목록'에서 앱을 예외로. (카드의 '현재 절전 예외' 가 '예(제한 없음)' 가 되는지 확인.)
+
+**2. 진단 실행 (진단 화면, 순서대로)**
+1. ① 스냅샷 저장.
+2. ② 60초 실효 Hz — '배칭 0' 으로 1회, '배칭 1s' 로 1회 (화면 켠 채, 60초 대기). GRV·PRS 행을 특히 확인.
+3. ③ 화면 꺼짐 테스트 — 충전기를 **뽑고**, 시간 15분: (배칭 0, WakeLock ON) → (배칭 0, OFF) → (배칭 1s, ON) → (배칭 1s, OFF). 각각 시작 후 **전원 버튼으로 화면 끄고** 15분 뒤 켠다. 결과 줄의 `gaps>0.5s`·`maxgap`·배터리 %p 를 기록.
+   30분 대기/수집 배터리 비교는 시간 30분, '센서 수집' 스위치 OFF 1회 / ON 1회. %p 차이 0 이면 해상도 미달.
+4. ④ Wi-Fi 실측 — 화면을 켠 채 약 2분 20초.
+5. '결과 ZIP 내보내기' → `adb pull` 경로(다이얼로그에 표시) 또는 '저장…'/'공유'.
+
+**3. 짧은 시험 세션 (건물 앞/실내 아무 곳)**
+1. 홈: 건물 선택(예: 인하대학교 60주년기념관), 시작 층/로비, 휴대 방식=주머니 또는 손, split_role 확인 → '세션 시작'. 약 2.5초 뒤 동기음이 울린다.
+2. 수집 화면에서 종류를 고르고 [시작]/[끝]을 2~3회(비탑승 wait/pass/ordinary 도 같은 버튼). 폰 기본 녹음기로 '승차/하차' 음성을 남겨도 좋다(앱은 마이크 미사용).
+3. 화면을 끄고 1~2분 걷기/대기 → 켜서 '세션 종료'(종료 동기음).
+4. 세션 화면 → 방금 세션 탭 → 편집기에서 이벤트 선택, 경계 ±0.1 s, 층·로비·방향 입력 후 '수정본 저장'. (주머니 모드는 '음성 동기 입력'.)
+
+**4. ZIP 내보내기와 PC 검증**
+1. 세션 화면에서 세션 체크 → 'ZIP 만들기' → 다이얼로그의 `adb pull` 명령을 PC 에서 실행(또는 '저장…').
+2. `python3 tools/validate_session.py <받은 zip>` → 센서별 Hz·공백, 이벤트 범위, Wi-Fi 관측 나이 출력과 `결과: PASS` 확인. `WARN`/`ERROR` 가 있으면 줄을 그대로 보고.
+
+### 개발자 테스트 데이터 (삭제 필요)
+- 세션 `64f2d5e0-2f6b-4d20-8537-286053ad2b95` (2026-12-01 02:51 KST, 건물 'TestA', 집에서 약 1분 수집 후 강제 종료 → aborted) 와
+  진단 `diag_20261201_024925_info.json`, `diag_20261201_025028_rate.json`(충전 중 측정)은 **개발자 동작 검증용이며 연구 데이터가 아니다.**
+  같은 날 만든 개발 세션 `94f19707-8e7d-4159-836f-eccc820f295e`, `44424704-9f0f-4744-be23-e490364b073b`, `13673965-b66a-435b-821d-0903db447337`, `c362c08d-145c-4ada-9ee2-472f864a091f`, `20b760f2-93c4-4251-8a1b-18ae0c150f52`(강제 종료 복구 시험), `25bd3223-5c91-42c5-a6cc-06c9f2157352`, `086078c1-4f67-4bec-ab6c-318258168d35`(강제 종료 복구 시험), `79f459e8-ad49-4aa7-b442-213d76f3babd`(session.json 삭제 후 복구 시험) 도 모두 `dev_home`/`dev` 개발 테스트다.
+  실제 수집 전에 세션 화면에서 해당 세션을 길게 눌러 삭제하고, 건물 'TestA' 는 사전에서 쓰지 말 것. 이후 개발 세션은 `dev_home`/`dev` 로 표시한다.
+
+## 세션 폴더 (ZIP 안: `<session_id>/…`)
+`session.json`, `sensors.csv`, `wifi.csv`, `scans.csv`, `events.csv` — 형식은 명세 2장 그대로.
+- 측정 시각 = `SensorEvent.timestamp`(ns, 부팅 기준), 수신 시각 = `elapsedRealtimeNanos()`; 벽시계는 표시용.
+- `ap_id` = HMAC-SHA256(설치별 비밀키, BSSID) 앞 24 hex. 키는 앱 내부에만 있고 내보내지 않는다(앱 삭제 시 키 초기화).
+- `events.csv` 는 **전체 revision 이력**(수정 시 원본 보존, revision+1 행 추가). 같은 `event_id` 중 revision 최대가 현재 값.
+  삭제는 `kind=deleted` 표식 revision. **라벨 입력(버튼/음성) 시각은 분석 특징에서 제외**해야 한다.
+- 비정상 종료 세션은 다음 앱 실행 시 `aborted` 로 표시되며 완성된 행은 보존된다.
+
+## 검증기
+```bash
+python3 tools/validate_session.py session.zip [session2.zip | 세션폴더 ...] [--json report.json]
+```
+행 수, 센서별 실효 Hz·간격 중앙값/p95/최대 공백·0.5 s 초과 공백, t_event 단조성, 이벤트 범위·revision 연속성,
+Wi-Fi 관측 나이 분포(5 s 초과 비율), ap_id 가 원 BSSID 형식이 아닌지, 능동 요청 120 s 내 ≤4회를 검사한다. 오류 시 종료 코드 1.
+샘플: `./gradlew test` 가 실제 writer 로 `app/build/sample/sample_session.zip` 을 만든다 →
+`python3 tools/validate_session.py app/build/sample/sample_session.zip`.
+
+## [로비 도착] 버튼 (로비 재식별용 승차 전 Wi-Fi 관측)
+승차 순간에 [시작]을 누르면 스캔 결과가 승차 후에 도착한다. 그래서 **승강장(로비)에 도착하는 즉시 [로비 도착]을 먼저** 눌러 신선한 스캔을 확보한다. **스캔 결과는 요청 후 약 6초 뒤에 도착**하므로(실측 5.7~6.0 s) 승차 6초 이상 전에 누른다.
+- **탑승·비탑승(wait/pass) 모두 같은 방식**으로, 승강장에 도착할 때마다 누른다(동작 단서 누출 방지). 일반 비탑승(ordinary)은 선택.
+- 스캔 요청 전용이다: `events.csv` 라벨에는 영향이 없고 `scans.csv` 에 `source=lobby_mark` 행으로 남는다. 토큰 버킷(120 s 내 4회)을 지키며, 한도에 걸리면 `status=bucket_denied` 로 기록되고 화면에 대기 시간이 표시된다. 앱이 전경(화면 켬)일 때만 동작(손 휴대 세션용).
+- 이미 진행 중인 스캔이 있으면 그 결과가 `lobby_mark` 로 표시된다.
+
+## Wi-Fi 스캔 정책
+수동 `SCAN_RESULTS_AVAILABLE_ACTION` 수신은 세션 내내. 능동 `startScan()` 은 토큰 버킷(**120 s 내 4회 이하**, 소비 토큰이 정확히 120 s 후 반환,
+세션·진단 간에 상태 유지) + 기본 35 s 주기 + [시작] 마킹 시 마지막 관측이 30 s 이상 지났으면 1회. **앱이 전경일 때만** 능동 요청(배경 0회).
+실패·빈 결과·버킷 거절·타임아웃도 `scans.csv` 에 기록. 분석 시 관측 나이 `t_event − t_seen_us×1000` > 5 s 는 결측 처리(앱은 원자료만 저장).
+
+## 진단 절차 (D4, 사용자 수행)
+진단 화면에서 순서대로:
+1. **①** 스냅샷 저장 — 모델·빌드·SDK·One UI·targetSdk·권한·절전 예외·센서 속성(wake-up 변형 포함)·RTT.
+2. **②** 60초 실효 Hz: 배칭 0 / 1s 각 1회 (화면 켠 채).
+3. **③** 화면 꺼짐 15분: (배칭 0|1s) × (WakeLock ON|OFF) 4조합을 각각 시작 → **화면 끄기** → 15분 뒤 켬. 충전기는 뽑을 것(충전 중이면 결과에 표시됨).
+   배터리 기준선: '센서 수집 OFF' 로 같은 시간(30분 권장) 한 번, 수집 ON 으로 한 번. %p 차이가 0 이면 해상도 미달로 해석.
+4. **④** Wi-Fi: 화면을 켜 둔 채 약 2분 20초. 능동 요청 성공/갱신/관측 나이와 수동 수신 횟수 기록.
+5. **결과 ZIP 내보내기** → `adb pull` 또는 저장/공유. (`diagnostics_summary.csv` 포함)
+
+## 구조
+```
+app/src/main/java/com/gilteuim/logger/
+  core/     TokenBucket, Csv, TimeConv, StreamStats, ApIdHasher, EventRevisions, OneUiVersion (Android 비의존, JUnit)
+  data/     Room: Building/Floor/Lobby 사전, Session, Event(+revision)
+  collect/  CollectionService(FGS location), SensorRecorder(HandlerThread), WifiScanner, SyncBeep, SessionFiles, ZipExporter, DeviceInfo
+  diag/     DiagnosticService, DiagInfo, DiagState
+  ui/       Home/Collect/Sessions/Editor/Diagnostics/Settings, TimelineView
+tools/validate_session.py
+```
+
+## 알려진 한계 / 결정 사항
+- FGS(location)는 위치(정밀) 권한이 있어야 시작 가능(Android 14+). 권한 거절 시 **FGS 없이** 화면 켠 축소 모드(IMU+기압만, Wi-Fi 없음)로 동작.
+- `NEARBY_WIFI_DEVICES` 는 manifest 에 `neverForLocation` 없이 선언만 하고 런타임 요청은 하지 않는다(정밀 위치 권한으로 스캔 결과 접근 충분).
+- 동기음 시각은 `AudioTrack.play()` 직전 elapsed 값이며 오디오 출력 지연(수십 ms)은 포함되지 않는다 → 편집기 불확실도 기본값에 반영.
+- 화면 꺼짐 진단은 종료 판정을 센서 콜백·정확하지 않은 알람 두 경로로 한다(WakeLock OFF 에서 CPU 정지 시에도 종료되도록). 실제 길이는 `elapsed_sec` 로 기록.
+- 이어버드(MediaSession) 마킹은 미구현(명세상 선택).
+- **Wi-Fi 관측 나이(실측)**: 전체 채널 스윕 스캔(약 6초 소요)에서 `ScanResult.timestamp` 는 AP 별 채널 방문 시각이라, 수신 시점 기준 2.4 GHz AP 는 5.3~6.0 s 전, 5 GHz(마지막 채널)는 약 0.09 s 전이었다.
+  분석 규칙 '5 s 초과 = 결측' 을 그대로 쓰면 2.4 GHz AP 대부분이 탈락한다 → 분석 쪽에서 문턱(예: 스캔 소요시간 보정)이나 5 GHz 우선 사용을 결정할 것. 앱은 원자료만 저장한다.
+- Android 17(API 37) 동작 변경은 S25 Ultra(API 37)에서 `location` FGS 시작·센서 수신·Wi-Fi 수동 수신이 정상 동작함을 확인한 범위에서만 점검했다. 그 외 API 37 변경은 진단 결과로 이어서 확인할 것.
+
+- 수집 중인 세션은 세션 화면에서 삭제·편집·내보내기가 막혀 있다(서비스가 파일을 쓰는 중). 종료 후 가능.
+- 진단 결과의 `coverage_pct`(= 0.5 s 이하 간격으로 실제 관측된 시간 ÷ 창 길이, 중간에 센서가 잠든 구간은 제외 — 첫~끝 span 이 아님) 와 ` / head_gap_ms / tail_gap_ms / max_gap_incl_edges_ms / gaps_over_500ms_incl_edges / no_samples` 는 **진단 창 전체 대비** 커버리지다.
+  센서가 잠들어 마지막 샘플 이후 아무것도 오지 않아도(샘플 사이 간격만 보면 공백 0으로 보임) 꼬리 공백으로 드러나며, 샘플이 하나도 없으면 `no_samples=true`·커버리지 0 이다. 화면 꺼짐 판정은 이 값으로 한다.
+- Wi-Fi 진단은 앱이 전경일 때만 요청한다(전경이 아니면 토큰을 쓰지 않고 `skipped=background` 로 기록). 결과 브로드캐스트는 `startScan()` 이 성공한 요청에만 매칭된다.
+- 수집 중 파일 쓰기에 실패하면(저장 공간 부족 등) 세션을 중단하고 `aborted` + `write_error` 로 표시한 뒤 알림/대화상자로 알린다. 행 수는 실제 파일 내용으로 다시 센다.
+- 비정상 종료 세션은 하트비트·센서 마지막 행·이벤트 시각 중 가장 늦은 값으로 종료 시각을 복구하고, 진행 중이던 이벤트는 그 시각에서 닫으며, 행 수를 `session.json` 에도 반영한다(`recovered_from_abort`).
+- 편집기는 이벤트 경계가 세션 구간을 벗어나면 저장을 거부하고 문제의 경계를 알려 준다. 진단 실행 중에는 수집을 시작할 수 없다.
+- 세션 종료 시 `events.csv`/`session.json` 은 임시 파일 → 원자적 교체로 쓰고, 둘 중 하나라도 실패하면 `completed` 로 확정하지 않고 `aborted` + `write_error` 로 표시한다(이전 복구용 사본 유지).
+- Wi-Fi/scans 쓰기 실패도 센서 쓰기 실패와 같이 즉시 수집을 중단하고 알린다. 내보내기는 필수 5개 파일 중 하나라도 없으면(내보내는 중 세션 삭제 등) 실패 처리하고 부분 ZIP 을 지운다.
+- 비정상 종료 복구는 백그라운드 스레드에서 수행하며(복구가 끝나기 전엔 해당 세션이 recording 으로 보여 보호됨), 종료 시각은 센서 행·이벤트·wifi/scans 시각·하트비트 중 가장 늦은 값, 동기음(`sync_beeps`)은 Room 기록에서 복원한다.
+- 종료 상태는 필수 파일(`events.csv`, `session.json`)을 모두 쓴 뒤에만 확정한다. 정상 종료든 복구든 파일 쓰기에 실패하면 Room 에 `recording` 을 그대로 두어 **다음 앱 실행 때 복구를 다시 시도**한다(그동안 해당 세션은 삭제·편집·내보내기가 막힌다). 복구는 프로세스 전체에서 한 번에 하나만 실행된다.
+- 종료가 수락된 뒤에는 [시작]/[끝]/[로비 도착]/[세션 종료] 가 모두 비활성화되고 서비스도 마킹 명령을 무시한다. 종료 중 처음 드러난 쓰기 실패도 알림/대화상자로 한 번 알린다.
+- `validate_session.py` 는 ZIP/폴더 로딩 중 UTF-8·CRC 오류를 해당 세션에만 기록하고 나머지를 계속 검증하며, 열 수 없는 입력은 입력 경로 이름으로 보고한다.
+- 복구 시 `session.json` 이 없거나 읽을 수 없으면 Room 에 남은 값으로 필수 키를 재구성한다(`metadata_reconstructed=true`, 알 수 없는 `device/sensors/wake_lock_used/permissions` 등은 null/빈 값으로 `unavailable_fields` 에 명시). 검증기는 이를 WARN 으로 알린다.
