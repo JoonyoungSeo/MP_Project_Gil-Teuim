@@ -193,3 +193,68 @@ def test_intake_isolates_corrupt_inputs_detects_duplicates_train_only_features_a
     assert "moving_walk" not in summary["exploratory_feature_summary"]
     assert summary["external_b_locked_sessions"] == ["b_always_locked"]
 
+
+def test_round6_dev_home_preset_null_meta_and_split_conflict_isolation(tmp_path: Path) -> None:
+    """Verify Android dev_home Korean display name normalization, null/bad metadata isolation, and split conflict isolation."""
+    from analysis.schema import assign_splits, normalize_building_key
+
+    # 1. Real Android dev_home preset with Korean display name must normalize to `dev_home`
+    assert normalize_building_key("dev_home", "개발 테스트(집) — 연구 데이터 아님") == "dev_home"
+    assert normalize_building_key("inha_60th", "인하대학교 60주년기념관") == "inha_60th"
+
+    raw_dir = tmp_path / "raw_r6"
+    # Healthy A1 train session
+    generate_synthetic_session(
+        raw_dir, "a1_healthy", "inha_60th", "2026-12-01T10:00:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2, "from_floor": "1", "to_floor": "3", "from_lobby": "east_lobby"}],
+        seed=601, as_zip=False,
+    )
+
+    # Android dev_home preset with Korean building_name AND collector accidentally leaving split_role="train"
+    dev_dir = generate_synthetic_session(
+        raw_dir, "dev_korean_preset", "dev_home", "2026-12-01T02:51:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 10.0, "gap_before_s": 4.0}],
+        seed=602, as_zip=False,
+    )
+    dm = json.loads((dev_dir / "session.json").read_text(encoding="utf-8"))
+    dm["building_id"] = "dev_home"
+    dm["building_name"] = "개발 테스트(집) — 연구 데이터 아님"
+    dm["split_role"] = "train"
+    (dev_dir / "session.json").write_text(json.dumps(dm, ensure_ascii=False), encoding="utf-8")
+
+    # Malformed session.json containing JSON `null` and another with non-numeric start_wall_ms
+    null_dir = raw_dir / "bad_null_meta"
+    null_dir.mkdir(parents=True)
+    (null_dir / "session.json").write_text("null", encoding="utf-8")
+    bad_wall_dir = raw_dir / "bad_wall_ms"
+    bad_wall_dir.mkdir(parents=True)
+    (bad_wall_dir / "session.json").write_text(json.dumps({
+        "session_id": "bad_wall_ms", "building_id": "inha_60th", "start_kst": "", "start_wall_ms": "not_an_int",
+    }), encoding="utf-8")
+
+    # Building B session accidentally labeled `train` + corrupted sensors.csv (payload MUST stay closed!)
+    b_conf = generate_synthetic_session(
+        raw_dir, "b_conflict_train", "ganseok_stn", "2026-12-09T10:00:00+09:00", "train", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0}],
+        seed=603, as_zip=False,
+    )
+    (b_conf / "sensors.csv").write_text("CORRUPT_HEADER\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out_r6"
+    summary = run_intake(raw_dir, out_dir)
+    by_sid = {s["session_id"]: s for s in summary["sessions"]}
+
+    # Healthy sibling still passed!
+    assert by_sid["a1_healthy"]["validator_pass"] is True
+    # Korean dev_home preset was resolved to dev_home and excluded from research!
+    assert "dev_korean_preset" in summary["dev_sessions_excluded"]
+    assert by_sid["dev_korean_preset"]["building"] == "dev_home"
+    assert by_sid["dev_korean_preset"]["split_role"] == "dev"
+    # Malformed metadata sessions isolated into discovery_errors without aborting batch!
+    assert len(summary["discovery_errors"]) == 2
+    # Building/split conflict isolated as metadata-only FAIL without opening corrupt B sensors.csv!
+    assert by_sid["b_conflict_train"]["validator_pass"] is False
+    assert by_sid["b_conflict_train"]["end_status"] == "split_conflict"
+    assert any("건물/분할 충돌" in a for a in by_sid["b_conflict_train"]["anomalies"])
+
+

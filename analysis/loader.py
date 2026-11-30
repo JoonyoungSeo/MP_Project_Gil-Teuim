@@ -386,6 +386,8 @@ def _meta_to_ref(
     default_sid: str,
     zip_prefix: Optional[str] = None,
 ) -> SessionRef:
+    if not isinstance(meta, dict):
+        raise ValueError(f"session.json must be a JSON object, got {type(meta).__name__}")
     session_id = str(meta.get("session_id") or default_sid or "unknown_session")
     building_id = meta.get("building_id")
     building_name = str(meta.get("building_name") or "")
@@ -395,8 +397,9 @@ def _meta_to_ref(
     split_role = meta.get("split_role")
     if split_role is not None:
         split_role = str(split_role).strip().lower() or None
+    dev_obj = meta.get("device") if isinstance(meta.get("device"), dict) else {}
     is_synthetic = bool(meta.get("synthetic", False)) or str(
-        (meta.get("device") or {}).get("model", "")
+        dev_obj.get("model", "")
     ).lower().startswith("synthetic")
     return SessionRef(
         session_id=session_id,
@@ -453,13 +456,13 @@ def discover_sessions_with_diagnostics(
                     default_sid = parts[-2] if len(parts) > 1 else zpath.stem
                     try:
                         meta = json.loads(zf.read(name).decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile, OSError, RuntimeError) as exc:
+                        ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
+                    except (UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
                         discovery_errors.append({
                             "source_path": f"{zpath}:{name}",
                             "error": f"{type(exc).__name__}: {exc}",
                         })
                         continue
-                    ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
                     _register(ref, f"{zpath}:{prefix or name}")
                 if not found_meta:
                     discovery_errors.append({
@@ -475,13 +478,13 @@ def discover_sessions_with_diagnostics(
     def _scan_dir_meta(meta_path: Path) -> None:
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            ref = _meta_to_ref(meta, "dir", meta_path.parent, meta_path.parent.name)
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError, ValueError, TypeError, AttributeError) as exc:
             discovery_errors.append({
                 "source_path": str(meta_path),
                 "error": f"{type(exc).__name__}: {exc}",
             })
             return
-        ref = _meta_to_ref(meta, "dir", meta_path.parent, meta_path.parent.name)
         _register(ref, str(meta_path.parent))
 
     if p.is_file() and p.suffix.lower() == ".zip":

@@ -57,6 +57,8 @@ BUILDING_ALIASES: Dict[str, str] = {
     "b_ganseok_stn": "ganseok_stn",
     "ganseok": "ganseok_stn",
     "간석역": "ganseok_stn",
+    "dev_home": "dev_home",
+    "개발_테스트(집)": "dev_home",
 }
 
 PREREG_BOOTSTRAP_REPLICATES = 2000
@@ -78,12 +80,17 @@ class ExternalTestLockError(RuntimeError):
 
 
 def normalize_building_key(building_id: Any, building_name: Optional[str] = None) -> str:
-    """Normalize building identifier/name into canonical building key."""
-    candidates = []
-    if building_name:
-        candidates.append(str(building_name).strip())
+    """Normalize building identifier/name into canonical building key.
+
+    Prioritizes canonical `building_id` (e.g. `inha_60th`, `ganseok_stn`, `dev_home`) before
+    human display `building_name` so Android presets with Korean display names always resolve cleanly.
+    """
+    candidates: List[str] = []
     if building_id is not None and str(building_id).strip() != "":
         candidates.append(str(building_id).strip())
+    if building_name and str(building_name).strip() != "":
+        candidates.append(str(building_name).strip())
+
     for raw in candidates:
         low = raw.lower().replace(" ", "_").replace("-", "_")
         if low in BUILDING_ALIASES:
@@ -91,6 +98,12 @@ def normalize_building_key(building_id: Any, building_name: Optional[str] = None
         for alias, canonical in BUILDING_ALIASES.items():
             if alias in low and len(alias) >= 4:
                 return canonical
+
+    # Prefer non-numeric string building_id over display name if both are present
+    if building_id is not None:
+        bid_str = str(building_id).strip()
+        if bid_str and not bid_str.isdigit():
+            return bid_str.lower().replace(" ", "_")
     if candidates:
         return candidates[0].lower().replace(" ", "_")
     return "unknown"

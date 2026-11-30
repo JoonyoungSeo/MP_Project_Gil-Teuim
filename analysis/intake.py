@@ -46,6 +46,8 @@ from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median
 from .schema import (
     EXTERNAL_TEST_BUILDINGS,
     POSITIVE_CLASSES,
+    VALID_SPLIT_ROLES,
+    ExternalTestLockError,
     PreprocessedSession,
     SessionData,
     SessionRef,
@@ -451,18 +453,59 @@ def run_intake(
     if not refs and not discovery_errors:
         raise ValueError(f"No sessions found in {raw_dir}")
 
-    if refs:
-        assign_splits(refs)
+    # Isolate building/split conflicts (e.g. ganseok_stn marked as train) as metadata-only FAILs
+    # so healthy sibling sessions still get QC reports while conflicting payloads remain unopened.
+    split_conflict_rows: List[Dict[str, Any]] = []
+    valid_refs: List[SessionRef] = []
+    for ref in refs:
+        raw_role = (ref.split_role or "").strip().lower()
+        conflict_msg: Optional[str] = None
+        if ref.building_key in EXTERNAL_TEST_BUILDINGS and raw_role in VALID_SPLIT_ROLES and raw_role != "test_external":
+            conflict_msg = (
+                f"건물/분할 충돌: 외부 시험 건물({ref.building_key})에 split_role={raw_role!r} 지정됨 "
+                "(잠금 보호를 위해 페이로드를 열지 않음)"
+            )
+        elif raw_role == "test_external" and ref.building_key not in EXTERNAL_TEST_BUILDINGS:
+            conflict_msg = (
+                f"건물/분할 충돌: 비외부 건물({ref.building_key})에 split_role='test_external' 지정됨 "
+                "(페이로드를 열지 않음)"
+            )
+        if conflict_msg is not None:
+            split_conflict_rows.append({
+                "session_id": ref.session_id,
+                "source_file": ref.source_path.name,
+                "building": ref.building_key,
+                "split_role": raw_role or "conflict",
+                "carry": str(ref.raw_meta.get("carry") or ""),
+                "start_kst": ref.start_kst,
+                "duration_s": 0.0,
+                "end_status": "split_conflict",
+                "is_synthetic": ref.is_synthetic,
+                "validator_pass": False,
+                "validator_errors": [conflict_msg],
+                "validator_warnings": [],
+                "sensor_stats": {},
+                "wifi_age": {"rows": 0, "scans": 0, "age_median_ms": None, "age_p95_ms": None, "age_max_ms": None, "frac_gt_5s": None, "frac_gt_15s": None},
+                "event_revisions": {"total_event_ids": 0, "active_event_ids": 0, "deleted_event_ids": 0, "total_rows": 0},
+                "event_kind_counts": {},
+                "event_kind_durations_s": {},
+                "anomalies": [conflict_msg],
+            })
+        else:
+            valid_refs.append(ref)
+
+    if valid_refs:
+        assign_splits(valid_refs)
 
     locked_external_refs: List[SessionRef] = []
     active_refs: List[SessionRef] = []
-    for ref in refs:
+    for ref in valid_refs:
         if ref.split_role == "test_external" or ref.building_key in EXTERNAL_TEST_BUILDINGS:
             locked_external_refs.append(ref)
         else:
             active_refs.append(ref)
 
-    session_summaries: List[Dict[str, Any]] = []
+    session_summaries: List[Dict[str, Any]] = list(split_conflict_rows)
     all_event_rows: List[Dict[str, Any]] = []
     sessions_by_id: Dict[str, SessionData] = {}
     prep_by_id: Dict[str, PreprocessedSession] = {}
