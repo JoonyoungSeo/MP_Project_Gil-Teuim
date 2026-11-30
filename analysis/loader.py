@@ -414,50 +414,113 @@ def _meta_to_ref(
     )
 
 
-def discover_sessions(path: Path | str) -> List[SessionRef]:
-    """Discover sessions reading ONLY `session.json` metadata (never opening CSV payloads).
+def discover_sessions_with_diagnostics(
+    path: Path | str,
+) -> Tuple[List[SessionRef], List[Dict[str, str]], Dict[str, List[str]]]:
+    """Discover sessions from `session.json` only, isolating corrupt inputs and tracking duplicate exports.
 
-    This guarantees locked external test building B recordings (`sensors.csv`, `events.csv`, etc.)
-    are never read until `verify_external_test_unlock` succeeds.
+    Returns:
+        refs: List of discovered `SessionRef` (when duplicates exist, keeps the latest-sorted export
+              and records all conflicting paths in `duplicates`).
+        discovery_errors: List of `{source_path, error}` for unreadable/truncated ZIPs or corrupt `session.json`.
+        duplicates: Mapping `session_id -> [source_path_1, source_path_2, ...]` for any repeated exports.
     """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"Data path not found: {p}")
 
     found: Dict[str, SessionRef] = {}
+    sources_by_sid: Dict[str, List[str]] = defaultdict(list)
+    discovery_errors: List[Dict[str, str]] = []
+
+    def _register(ref: SessionRef, src_label: str) -> None:
+        sources_by_sid[ref.session_id].append(src_label)
+        # Keep the latest-sorted entry (e.g. later timestamped export) while recording the duplicate
+        found[ref.session_id] = ref
 
     def _scan_zip(zpath: Path) -> None:
-        with zipfile.ZipFile(zpath, "r") as zf:
-            for name in sorted(zf.namelist()):
-                if name.endswith("/") or "__MACOSX" in name:
-                    continue
-                parts = Path(name).parts
-                if parts[-1] != "session.json":
-                    continue
-                prefix = "/".join(parts[:-1]) if len(parts) > 1 else ""
-                default_sid = parts[-2] if len(parts) > 1 else zpath.stem
-                meta = json.loads(zf.read(name).decode("utf-8"))
-                ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
-                found.setdefault(ref.session_id, ref)
+        try:
+            with zipfile.ZipFile(zpath, "r") as zf:
+                found_meta = False
+                for name in sorted(zf.namelist()):
+                    if name.endswith("/") or "__MACOSX" in name:
+                        continue
+                    parts = Path(name).parts
+                    if parts[-1] != "session.json":
+                        continue
+                    found_meta = True
+                    prefix = "/".join(parts[:-1]) if len(parts) > 1 else ""
+                    default_sid = parts[-2] if len(parts) > 1 else zpath.stem
+                    try:
+                        meta = json.loads(zf.read(name).decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError, zipfile.BadZipFile, OSError, RuntimeError) as exc:
+                        discovery_errors.append({
+                            "source_path": f"{zpath}:{name}",
+                            "error": f"{type(exc).__name__}: {exc}",
+                        })
+                        continue
+                    ref = _meta_to_ref(meta, "zip", zpath, default_sid, zip_prefix=prefix)
+                    _register(ref, f"{zpath}:{prefix or name}")
+                if not found_meta:
+                    discovery_errors.append({
+                        "source_path": str(zpath),
+                        "error": "No session.json found inside ZIP archive",
+                    })
+        except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+            discovery_errors.append({
+                "source_path": str(zpath),
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+
+    def _scan_dir_meta(meta_path: Path) -> None:
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            discovery_errors.append({
+                "source_path": str(meta_path),
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            return
+        ref = _meta_to_ref(meta, "dir", meta_path.parent, meta_path.parent.name)
+        _register(ref, str(meta_path.parent))
 
     if p.is_file() and p.suffix.lower() == ".zip":
         _scan_zip(p)
     elif p.is_dir():
         if (p / "session.json").is_file():
-            meta = json.loads((p / "session.json").read_text(encoding="utf-8"))
-            ref = _meta_to_ref(meta, "dir", p, p.name)
-            found[ref.session_id] = ref
+            _scan_dir_meta(p / "session.json")
         else:
             for child in sorted(p.rglob("session.json")):
-                meta = json.loads(child.read_text(encoding="utf-8"))
-                ref = _meta_to_ref(meta, "dir", child.parent, child.parent.name)
-                found[ref.session_id] = ref
+                _scan_dir_meta(child)
             for zpath in sorted(p.rglob("*.zip")):
                 _scan_zip(zpath)
     else:
         raise ValueError(f"Unsupported data path: {p}")
 
-    return sorted(found.values(), key=lambda r: (r.building_key, r.start_date_kst, r.session_id))
+    duplicates = {sid: srcs for sid, srcs in sorted(sources_by_sid.items()) if len(srcs) > 1}
+    refs = sorted(found.values(), key=lambda r: (r.building_key, r.start_date_kst, r.session_id))
+    return refs, discovery_errors, duplicates
+
+
+def discover_sessions(path: Path | str) -> List[SessionRef]:
+    """Discover sessions reading ONLY `session.json` metadata (never opening CSV payloads).
+
+    Strict mode (used by `analysis.run`): raises on duplicate `session_id` exports or corrupt inputs
+    so stale/repeated ZIP exports can never silently overwrite newer edited labels.
+    """
+    refs, discovery_errors, duplicates = discover_sessions_with_diagnostics(path)
+    if discovery_errors:
+        first = discovery_errors[0]
+        raise ValueError(
+            f"Unreadable session metadata at {first['source_path']}: {first['error']} "
+            f"(total discovery errors: {len(discovery_errors)})"
+        )
+    if duplicates:
+        details = "; ".join(f"{sid}: {srcs}" for sid, srcs in duplicates.items())
+        raise ValueError(
+            f"Duplicate session_id exports detected (remove stale export before running): {details}"
+        )
+    return refs
 
 
 def load_session_ref(ref: SessionRef) -> SessionData:

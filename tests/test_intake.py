@@ -113,3 +113,83 @@ def test_intake_detects_anomalies_short_event_deleted_and_missing_sync_beep(tmp_
     assert any("층 라벨 누락" in a for a in anoms)
     assert any("삭제 표식(kind=deleted) 다수" in a for a in anoms)
     assert any("동기음(sync_beeps) 누락" in a for a in anoms)
+
+
+def test_intake_isolates_corrupt_inputs_detects_duplicates_train_only_features_and_validator_warns(tmp_path: Path) -> None:
+    """Verify all 5 round-5 review fixes on intake & duplicate export detection."""
+    import pytest
+    from analysis.loader import discover_sessions
+
+    raw_dir = tmp_path / "raw_r5"
+    # 1. Healthy train session (with missing GYR rows -> validator WARN must surface in Markdown report!)
+    tr_dir = generate_synthetic_session(
+        raw_dir, "a1_tr_nogyr", "inha_60th", "2026-12-01T10:00:00+09:00", "train", "hand_view",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2, "from_floor": "1", "to_floor": "3", "from_lobby": "east_lobby"}],
+        seed=501, as_zip=False,
+    )
+    s_csv = tr_dir / "sensors.csv"
+    s_csv.write_text("\n".join(l for l in s_csv.read_text(encoding="utf-8").splitlines() if not l.startswith("GYR,")) + "\n", encoding="utf-8")
+
+    # 2. Internal test session with `moving_walk` kind -> must NOT be pooled into train-only exploratory feature summary!
+    generate_synthetic_session(
+        raw_dir, "a1_test_mw", "inha_60th", "2026-12-04T10:00:00+09:00", "test_internal", "pocket",
+        [{"kind": "moving_walk", "duration_s": 12.0, "gap_before_s": 6.0}],
+        seed=502, as_zip=True,
+    )
+
+    # 3. Repeated export of the same session_id in two timestamped ZIPs -> intake warns, discover_sessions raises!
+    z1 = generate_synthetic_session(
+        raw_dir, "dup_sess", "inha_60th", "2026-12-02T10:00:00+09:00", "train", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2}],
+        seed=503, as_zip=True,
+    )
+    z1_copy = raw_dir / "export_20261202_1000_dup_sess.zip"
+    z1.rename(z1_copy)
+    z2 = generate_synthetic_session(
+        raw_dir, "dup_sess", "inha_60th", "2026-12-02T10:00:00+09:00", "train", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2}],
+        seed=504, as_zip=True,
+    )
+    z2_copy = raw_dir / "export_20261202_1015_dup_sess.zip"
+    z2.rename(z2_copy)
+
+    # Strict discover_sessions (used by analysis.run) must refuse duplicate session_id exports!
+    with pytest.raises(ValueError, match="Duplicate session_id"):
+        discover_sessions(raw_dir)
+
+    # 4. Truncated/corrupt ZIP AND a session with non-UTF-8 sensors.csv -> both isolated as FAIL without aborting batch!
+    (raw_dir / "truncated_broken.zip").write_bytes(b"PK\x03\x04broken_truncated_archive")
+    bad_utf8_dir = generate_synthetic_session(
+        raw_dir, "bad_utf8_sess", "inha_60th", "2026-12-03T10:00:00+09:00", "train", "pocket",
+        [{"kind": "ordinary", "duration_s": 8.0, "gap_before_s": 4.0}], seed=505, as_zip=False,
+    )
+    (bad_utf8_dir / "sensors.csv").write_bytes(b"\xff\xfe\x00invalid_utf8")
+
+    # 5. Building B session -> always metadata-only (intake has no --unlock-external-test flag)
+    generate_synthetic_session(
+        raw_dir, "b_always_locked", "ganseok_stn", "2026-12-09T10:00:00+09:00", "test_external", "pocket",
+        [{"kind": "elevator", "duration_s": 12.0, "gap_before_s": 6.0}], seed=506, as_zip=True,
+    )
+
+    out_dir = tmp_path / "out_r5"
+    summary = run_intake(raw_dir, out_dir)
+    rep_txt = (out_dir / "intake_report.md").read_text(encoding="utf-8")
+
+    # Healthy sessions completed, broken inputs isolated as FAIL
+    by_sid = {s["session_id"]: s for s in summary["sessions"]}
+    assert by_sid["a1_tr_nogyr"]["validator_pass"] is True
+    assert by_sid["truncated_broken.zip"]["validator_pass"] is False
+    assert by_sid["bad_utf8_sess"]["validator_pass"] is False
+
+    # Validator warning for missing GYR stream surfaces in anomalies AND Markdown report!
+    assert any("GYR" in a and "WARN" in a for a in by_sid["a1_tr_nogyr"]["anomalies"])
+    assert "GYR: 행 없음" in rep_txt
+
+    # Duplicate export surfaced in summary & anomalies
+    assert "dup_sess" in summary["duplicate_sessions"]
+    assert any("중복 세션 내보내기" in a for a in by_sid["dup_sess"]["anomalies"])
+
+    # Exploratory feature summary strictly excludes test_internal (`moving_walk` was ONLY in test_internal!)
+    assert "moving_walk" not in summary["exploratory_feature_summary"]
+    assert summary["external_b_locked_sessions"] == ["b_always_locked"]
+

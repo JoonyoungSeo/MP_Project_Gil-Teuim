@@ -5,8 +5,10 @@ Usage:
 
 Features:
 - Discovers ZIP archives and session folders strictly from `session.json` first so external test
-  building B (`ganseok_stn`) remains LOCKED by default (payloads are never opened or plotted unless
-  `--unlock-external-test` is explicitly supplied).
+  building B (`ganseok_stn`) is ALWAYS kept metadata-only (locked) in intake; building B payloads
+  can only be evaluated after model freeze via `analysis.run --unlock-external-test --freeze-manifest`.
+- Isolates unreadable/truncated ZIPs, non-UTF-8 CSVs, and duplicate `session_id` exports per input
+  so one damaged or repeated export never aborts QC for the rest of the batch.
 - Automatically excludes `split_role=dev` / `dev_home` developer test sessions from research summaries
   and flags them with a warning.
 - Runs the repository's `tools/validate_session.py` on every unlocked session and records PASS/FAIL,
@@ -14,10 +16,10 @@ Features:
 - Summarizes event counts/durations by kind, counts `deleted` tombstones, estimates per-event
   barometric pressure change (ΔP and estimated floor delta), plots acceleration magnitude & pressure
   strips, and detects collection anomalies (missing labels, too short/long events, excessive gaps,
-  high deleted ratio, missing sync beeps).
-- When only `train` sessions exist (no `val`/`test_internal`), operates strictly in **exploratory**
-  mode: performs NO model training or performance evaluation, and displays causal feature
-  distributions by `raw_kind` for sanity checking.
+  high deleted ratio, missing sync beeps, validator warnings, duplicate exports).
+- Restricts exploratory feature distributions strictly to `split_role == "train"` sessions (never
+  pooling `val`/`test_internal` labels into exploratory feature plots), and performs NO model
+  training or evaluation.
 """
 
 from __future__ import annotations
@@ -38,7 +40,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .features import FeatureConfig, extract_feature_matrix
-from .loader import discover_sessions, load_session_ref
+from .loader import discover_sessions_with_diagnostics, load_session_ref
 from .preprocess import GRAVITY_STD, preprocess_session
 from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median
 from .schema import (
@@ -217,7 +219,9 @@ def _detect_session_anomalies(
         anomalies.append("split_role=dev (개발자 테스트 세션 — 연구 학습/평가에서 자동 제외됨)")
     if val_rep.errors:
         anomalies.append(f"validate_session.py FAIL ({len(val_rep.errors)} errors): " + "; ".join(val_rep.errors[:3]))
-    if session.end_status == "aborted":
+    for vw in val_rep.warnings:
+        anomalies.append(f"validate_session.py WARN: {vw}")
+    if session.end_status == "aborted" and not any("aborted" in a for a in anomalies):
         anomalies.append("세션이 aborted 상태로 비정상 종료됨")
     if session.quality.unit_warnings:
         anomalies.append("센서 단위 이상: " + "; ".join(session.quality.unit_warnings))
@@ -431,25 +435,29 @@ def _plot_exploratory_features(
 def run_intake(
     raw_dir: Path | str,
     out_dir: Path | str,
-    unlock_external_test: bool = False,
 ) -> Dict[str, Any]:
-    """Run data quality intake & exploratory feature inspection on collected session ZIPs/folders."""
+    """Run data quality intake & train-only exploratory inspection on collected session ZIPs/folders.
+
+    External test building B (`ganseok_stn`) is ALWAYS kept metadata-only (locked) in intake;
+    never opens B CSV payloads before model freeze.
+    """
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     fig_dir = out_path / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
 
     validator = _load_validator_module()
-    refs = discover_sessions(raw_dir)
-    if not refs:
+    refs, discovery_errors, duplicate_sessions = discover_sessions_with_diagnostics(raw_dir)
+    if not refs and not discovery_errors:
         raise ValueError(f"No sessions found in {raw_dir}")
 
-    assign_splits(refs)
+    if refs:
+        assign_splits(refs)
 
     locked_external_refs: List[SessionRef] = []
     active_refs: List[SessionRef] = []
     for ref in refs:
-        if ref.split_role == "test_external" and not unlock_external_test:
+        if ref.split_role == "test_external" or ref.building_key in EXTERNAL_TEST_BUILDINGS:
             locked_external_refs.append(ref)
         else:
             active_refs.append(ref)
@@ -461,14 +469,47 @@ def run_intake(
     research_sessions: List[SessionData] = []
     non_research_dev_ids: List[str] = []
 
+    # Record unreadable/truncated inputs discovered during metadata scan as isolated FAIL rows
+    for derr in discovery_errors:
+        src = derr["source_path"]
+        err_msg = derr["error"]
+        session_summaries.append({
+            "session_id": Path(src).name,
+            "source_file": src,
+            "building": "unknown",
+            "split_role": "unreadable",
+            "carry": "",
+            "start_kst": "",
+            "duration_s": 0.0,
+            "end_status": "discovery_error",
+            "is_synthetic": False,
+            "validator_pass": False,
+            "validator_errors": [err_msg],
+            "validator_warnings": [],
+            "sensor_stats": {},
+            "wifi_age": {"rows": 0, "scans": 0, "age_median_ms": None, "age_p95_ms": None, "age_max_ms": None, "frac_gt_5s": None, "frac_gt_15s": None},
+            "event_revisions": {"total_event_ids": 0, "active_event_ids": 0, "deleted_event_ids": 0, "total_rows": 0},
+            "event_kind_counts": {},
+            "event_kind_durations_s": {},
+            "anomalies": [f"입력 읽기 실패 ({src}): {err_msg}"],
+        })
+
     for ref in active_refs:
-        raw_files = _read_raw_files_for_ref(ref)
-        val_rep = validator.validate_session(raw_files, f"{ref.source_path.name}:{ref.session_id}")
-        rev_counts = _count_event_revisions_and_deleted(raw_files.get("events.csv", ""))
+        val_errors: List[str] = []
+        val_warnings: List[str] = []
+        rev_counts = {"total_event_ids": 0, "active_event_ids": 0, "deleted_event_ids": 0, "total_rows": 0}
         try:
+            raw_files = _read_raw_files_for_ref(ref)
+            val_rep = validator.validate_session(raw_files, f"{ref.source_path.name}:{ref.session_id}")
+            val_errors = list(val_rep.errors)
+            val_warnings = list(val_rep.warnings)
+            rev_counts = _count_event_revisions_and_deleted(raw_files.get("events.csv", ""))
             sess = load_session_ref(ref)
             prep = preprocess_session(sess)
-        except Exception as exc:  # isolate malformed session while keeping report running
+        except Exception as exc:  # isolate unreadable UTF-8 / corrupt CSV / truncated ZIP per session
+            dup_notes = []
+            if ref.session_id in duplicate_sessions:
+                dup_notes.append(f"중복 내보내기 감지: {duplicate_sessions[ref.session_id]}")
             session_summaries.append({
                 "session_id": ref.session_id,
                 "source_file": ref.source_path.name,
@@ -480,14 +521,14 @@ def run_intake(
                 "end_status": str(ref.raw_meta.get("end_status") or "load_error"),
                 "is_synthetic": ref.is_synthetic,
                 "validator_pass": False,
-                "validator_errors": list(val_rep.errors) or [f"{type(exc).__name__}: {exc}"],
-                "validator_warnings": list(val_rep.warnings),
+                "validator_errors": val_errors or [f"{type(exc).__name__}: {exc}"],
+                "validator_warnings": val_warnings,
                 "sensor_stats": {},
                 "wifi_age": {"rows": 0, "scans": 0, "age_median_ms": None, "age_p95_ms": None, "age_max_ms": None, "frac_gt_5s": None, "frac_gt_15s": None},
                 "event_revisions": rev_counts,
                 "event_kind_counts": {},
                 "event_kind_durations_s": {},
-                "anomalies": [f"세션 로드 실패: {type(exc).__name__}: {exc}"],
+                "anomalies": [f"세션 로드/디코딩 실패: {type(exc).__name__}: {exc}"] + [f"validate_session.py WARN: {w}" for w in val_warnings] + dup_notes,
             })
             continue
         sessions_by_id[sess.session_id] = sess
@@ -496,6 +537,12 @@ def run_intake(
         ev_rows = _analyze_session_events(sess, prep)
         wifi_dist = _compute_wifi_age_distribution(sess)
         anomalies = _detect_session_anomalies(sess, val_rep, rev_counts, ev_rows)
+        if sess.session_id in duplicate_sessions:
+            anomalies.insert(
+                0,
+                f"중복 세션 내보내기 감지 ({len(duplicate_sessions[sess.session_id])}건) — 오래된 ZIP을 정리하세요: "
+                + ", ".join(duplicate_sessions[sess.session_id]),
+            )
 
         kind_counts = Counter(r["kind"] for r in ev_rows)
         kind_dur_s: Dict[str, float] = defaultdict(float)
@@ -534,15 +581,17 @@ def run_intake(
     research_roles = sorted({s.split_role for s in research_sessions if s.split_role})
     exploratory_train_only = bool(research_roles) and set(research_roles).issubset({"train"})
 
-    # Exploratory causal feature distributions (NEVER fits or evaluates any classifier!)
+    # Exploratory causal feature distributions STRICTLY from `split_role == "train"` sessions
+    # (never pooling val/test_internal labels into exploratory feature distributions!)
+    train_research_sessions = [s for s in research_sessions if s.split_role == "train"]
     full_cfg = FeatureConfig("full", use_gravity=True, use_pressure=True, use_context_8s=True)
-    all_windows = []
-    for s in research_sessions:
-        all_windows.extend(build_session_windows(s, prep_by_id[s.session_id]))
-    X_exp, feat_names = extract_feature_matrix(prep_by_id, all_windows, full_cfg)
-    raw_kinds = [w.raw_kind for w in all_windows]
+    train_windows = []
+    for s in train_research_sessions:
+        train_windows.extend(build_session_windows(s, prep_by_id[s.session_id]))
+    X_exp, feat_names = extract_feature_matrix(prep_by_id, train_windows, full_cfg)
+    raw_kinds = [w.raw_kind for w in train_windows]
 
-    # Exploratory feature summary stats by raw_kind
+    # Exploratory feature summary stats by raw_kind (train split only)
     key_feats = ["az_dyn_std", "ah_world_mean", "prs_abs_slope_8s", "az_dyn_energy_1_3hz"]
     feat_summary_by_kind: Dict[str, Dict[str, Optional[float]]] = {}
     if len(X_exp) > 0:
@@ -568,9 +617,12 @@ def run_intake(
         "external_b_locked_count": len(locked_external_refs),
         "external_b_locked_sessions": [r.session_id for r in locked_external_refs],
         "dev_sessions_excluded": non_research_dev_ids,
+        "discovery_errors": discovery_errors,
+        "duplicate_sessions": duplicate_sessions,
         "n_sessions_inspected": len(session_summaries),
         "n_events_total": len(all_event_rows),
-        "n_windows_exploratory": len(all_windows),
+        "n_train_sessions_exploratory": len(train_research_sessions),
+        "n_windows_exploratory": len(train_windows),
         "sessions": session_summaries,
         "events": all_event_rows,
         "exploratory_feature_summary": feat_summary_by_kind,
@@ -690,13 +742,13 @@ def run_intake(
             )
         lines.append("")
 
-    # Exploratory causal feature distributions
-    lines.append("## 5. 탐색용(Exploratory) 특징 분포 (모델 학습·평가 미수행)")
+    # Exploratory causal feature distributions (strictly train split only)
+    lines.append("## 5. 탐색용(Exploratory) 특징 분포 (`train` 분할 전용 · 모델 학습·평가 미수행)")
     if fig_features:
         lines.append(f"![Exploratory Feature Distributions](figures/{fig_features})")
         lines.append("")
     if feat_summary_by_kind:
-        lines.append("| Raw Kind | Windows | med(az_dyn_std) | med(ah_world_mean) | med(|dP/dt| 8s) | med(gait_energy) |")
+        lines.append("| Raw Kind | Train Windows | med(az_dyn_std) | med(ah_world_mean) | med(|dP/dt| 8s) | med(gait_energy) |")
         lines.append("|---|---:|---:|---:|---:|---:|")
         for k, st in feat_summary_by_kind.items():
             def _f4(val: Any) -> str:
@@ -715,20 +767,15 @@ def run_intake(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Gil-Teuim (길트임) Data Intake, QC, and Exploratory Report")
+    p = argparse.ArgumentParser(description="Gil-Teuim (길트임) Data Intake, QC, and Train-Only Exploratory Report")
     p.add_argument("--raw", required=True, help="Directory of collected session ZIPs/folders (e.g. ~/GilTeuim_data/raw)")
     p.add_argument("--out", required=True, help="Output directory for intake_report.md and PNG figures")
-    p.add_argument(
-        "--unlock-external-test",
-        action="store_true",
-        help="Include ganseok_stn (building B) sessions in intake QC (default: LOCKED/excluded)",
-    )
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    res = run_intake(raw_dir=args.raw, out_dir=args.out, unlock_external_test=args.unlock_external_test)
+    res = run_intake(raw_dir=args.raw, out_dir=args.out)
     print(f"Intake report generated: {res['report_path']}")
     print(f"Sessions inspected: {res['n_sessions_inspected']} | Locked B: {res['external_b_locked_count']} | Exploratory train-only: {res['exploratory_train_only']}")
     return 0
