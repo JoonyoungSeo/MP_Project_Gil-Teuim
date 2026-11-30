@@ -298,10 +298,15 @@ def load_sources(path):
             dirs = [p] if (p / "session.json").exists() else [d for d in p.iterdir() if d.is_dir()]
             for d in dirs:
                 sessions.setdefault(d.name, {})
-                for f in d.iterdir():
-                    if not f.is_file():
-                        continue
+                try:
+                    children = list(d.iterdir())
+                except OSError as e:  # 이 세션 폴더만 열거 실패(PermissionError 등): 형제 세션은 계속 처리
+                    fail(d.name, "(디렉터리 목록)", e)
+                    continue
+                for f in children:
                     try:
+                        if not f.is_file():
+                            continue
                         sessions[d.name][f.name] = f.read_text(encoding="utf-8")
                     except (UnicodeDecodeError, OSError) as e:
                         fail(d.name, f.name, e)
@@ -335,6 +340,11 @@ def main():
         if perr:  # 입력 자체를 못 연 경우는 입력 경로 이름으로 보고하고 다음 입력으로 계속
             bad = Report(name)
             bad.err(f"입력을 열 수 없음: {perr}")
+            reports.append(bad)
+            continue
+        if not sessions:  # 읽을 수는 있지만 세션이 하나도 없는 입력(빈 ZIP, 최상위 파일만 있는 ZIP 등)
+            bad = Report(name)
+            bad.err("입력에 세션이 없음(빈 ZIP/폴더이거나 '<session_id>/파일' 구조가 아님)")
             reports.append(bad)
             continue
         for sid, files in sessions.items():

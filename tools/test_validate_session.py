@@ -83,6 +83,41 @@ class Loading(unittest.TestCase):
         self.assertEqual(sessions, {})
         self.assertIn("BadZipFile", perr)
 
+    def test_unlistable_session_dir_is_isolated_from_siblings(self):
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        for sid in ("good", "locked"):
+            d = root / sid
+            d.mkdir()
+            for n in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv"):
+                (d / n).write_text("x\n")
+        os.chmod(root / "locked", 0)
+        try:
+            if os.access(root / "locked", os.R_OK):
+                self.skipTest("권한 제한이 적용되지 않는 환경(root 등)")
+            sessions, errs, perr = v.load_sources(str(root))
+        finally:
+            os.chmod(root / "locked", 0o755)
+        self.assertIsNone(perr)
+        self.assertEqual(len(sessions["good"]), 5)          # 형제 세션은 그대로 읽힘
+        self.assertIn("locked", errs)                        # 실패는 해당 세션에만 기록
+        self.assertNotIn("good", errs)
+
+    def test_empty_inputs_reported_and_batch_fails(self):
+        import tempfile, subprocess, zipfile
+        d = Path(tempfile.mkdtemp())
+        empty = d / "empty.zip"
+        with zipfile.ZipFile(empty, "w"):
+            pass
+        toplevel = self._zip({"readme.txt": "hi"})
+        good = self._zip({f"s/{n}": "x\n" for n in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv")})
+        out = subprocess.run([sys.executable, str(Path(__file__).parent / "validate_session.py"), str(empty), str(toplevel), str(good)],
+                             capture_output=True, text=True)
+        self.assertIn("== empty.zip", out.stdout)             # 모든 입력이 보고에 나타난다
+        self.assertIn("== t.zip\n", out.stdout)               # 최상위 파일만 있는 ZIP
+        self.assertEqual(out.stdout.count("입력에 세션이 없음"), 2)
+        self.assertEqual(out.returncode, 1)
+
     def test_main_continues_after_bad_input(self):
         import tempfile, subprocess
         d = Path(tempfile.mkdtemp())
