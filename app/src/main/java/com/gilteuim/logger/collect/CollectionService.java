@@ -100,6 +100,7 @@ public class CollectionService extends Service {
         } else if (ACTION_MARK_START.equals(a)) {
             markStart(intent.getStringExtra(EXTRA_KIND), intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
         } else if (ACTION_LOBBY_MARK.equals(a)) {
+            if (stopping) return START_NOT_STICKY; // 종료가 수락된 뒤에는 어떤 마킹도 받지 않는다
             // 스캔 요청 전용: events.csv 라벨에는 영향 없음
             AppState.lobbyMarkCount++;
             AppState.lobbyMarkMsg = wifi == null ? "reduced_mode_no_wifi" : wifi.requestLobbyMark();
@@ -116,6 +117,7 @@ public class CollectionService extends Service {
         dao = AppDatabase.get(c).dao();
         // 사용자가 "Wi-Fi 없이 계속"을 고른 경우(EXTRA_REDUCED)에도 FGS·Wi-Fi 없이 축소 모드로 진행
         boolean locOk = DeviceInfo.hasLocationPermission(c) && !in.getBooleanExtra(EXTRA_REDUCED, false);
+        AppState.stopping = false;
         ensureChannel();
         if (locOk) {
             // startForegroundService 직후 즉시 startForeground
@@ -196,7 +198,7 @@ public class CollectionService extends Service {
 
     // ---- 마킹 ----
     private synchronized void markStart(String kind, long tNs) {
-        if (session == null || openEvent != null || kind == null) return;
+        if (session == null || stopping || openEvent != null || kind == null) return;
         EventEntity e = new EventEntity();
         e.eventId = UUID.randomUUID().toString();
         e.sessionId = session.sessionId;
@@ -214,7 +216,7 @@ public class CollectionService extends Service {
     }
 
     private synchronized void markEnd(long tNs) {
-        if (session == null || openEvent == null) return;
+        if (session == null || stopping || openEvent == null) return;
         openEvent.tEndNs = Math.max(tNs, openEvent.tStartNs);
         dao.updateEvent(openEvent);
         openEvent = null;
@@ -228,7 +230,11 @@ public class CollectionService extends Service {
         finishSession("aborted", false); // 전체 CSV 재집계가 메인 스레드를 막지 않도록 작업 스레드에서 마무리
     }
 
+    private volatile boolean alertPosted;
+
     private void postWriteAlert() {
+        if (alertPosted) return;
+        alertPosted = true;
         AppState.errorMsg = getString(R.string.write_failed_msg);
         NotificationChannel ch = new NotificationChannel("alert", getString(R.string.channel_alert), NotificationManager.IMPORTANCE_HIGH);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -257,6 +263,7 @@ public class CollectionService extends Service {
     private synchronized void finishSession(String status, boolean sync) {
         if (session == null || stopping) return;
         stopping = true;
+        AppState.stopping = true; // UI 가 종료 중 컨트롤을 비활성화
         final String st = status;
         final SessionEntity s = session;
         Runnable work = () -> {
@@ -287,7 +294,10 @@ public class CollectionService extends Service {
         session.endElapsedNs = end;
         session.lastFlushElapsedNs = end;
         boolean failed = recorder.writeError != null || (wifi != null && wifi.writeFailed);
-        if (failed) status = "aborted";
+        if (failed) {
+            status = "aborted";
+            postWriteAlert(); // 정지 중 처음 드러난 쓰기 실패도 사용자에게 한 번 알린다(hook 은 stopping 이라 무시됨)
+        }
         session.status = status;
         if (failed) {
             // 쓰기 실패: 콜백 수가 아니라 실제로 남은 파일 내용으로 행 수를 다시 센다.
@@ -312,11 +322,13 @@ public class CollectionService extends Service {
         }
         boolean jsonOk = writeSessionJson(status);
         if (!jsonOk && writeError == null) writeError = "session.json write failed";
-        if ((!eventsOk || !jsonOk) && "completed".equals(status)) {
-            status = "aborted";
-            session.status = status;
+        if (!eventsOk || !jsonOk) {
+            // 필수 파일을 만들지 못했으면 종료 상태를 확정(commit)하지 않는다. Room 에는 recording 으로 남겨
+            // 다음 실행 때 복구를 다시 시도하게 하고(내보내기·삭제는 recording 이라 막힘), 사용자에게 알린다.
+            session.status = "recording";
             postWriteAlert();
-            writeSessionJson(status); // 최선 시도(원자적 교체라 실패해도 이전 복구용 사본은 유지됨)
+            dao.updateSession(session);
+            return;
         }
         dao.updateSession(session);
     }
@@ -325,6 +337,7 @@ public class CollectionService extends Service {
         main.removeCallbacks(ticker);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         AppState.collecting = false;
+        AppState.stopping = false;
         AppState.sessionId = null;
         AppState.openEventKind = null;
         AppState.openEventCount = 0;
@@ -460,60 +473,83 @@ public class CollectionService extends Service {
     }
 
     /** 앱 시작 시 호출: 서비스가 없는데 recording 인 세션 → aborted 처리 + 파일 정리. */
+    /** 프로세스 전체에서 복구를 직렬화한다(Home 재생성 등으로 두 번째 복구 스레드가 동시에 같은 세션을 처리하지 않도록). */
+    private static final Object RECOVERY_LOCK = new Object();
+
+    /**
+     * 서비스가 없는데 recording 인 세션을 복구한다. 필수 파일(events.csv, session.json)을 모두 쓴 뒤에만
+     * Room 에 aborted 를 확정하므로, 중간에 죽거나 저장 공간이 부족해도 다음 실행 때 다시 복구된다.
+     */
     public static void recoverAborted(Context c) {
-        if (AppState.collecting) return;
-        AppDao dao = AppDatabase.get(c).dao();
-        for (SessionEntity s : dao.recordingSessions()) {
-            // 백그라운드 복구 중 새 세션이 시작됐을 수 있으므로 살아 있는 세션은 건드리지 않는다
-            if (AppState.collecting || s.sessionId.equals(AppState.sessionId)) continue;
-            s.status = "aborted";
-            // 남아 있는 데이터에서 종료 시각 복구: 하트비트(≈10 s 주기)·센서 마지막 행·이벤트 시각 중 가장 늦은 값
-            long maxSensor = countRows(s);
-            List<EventEntity> evs = dao.events(s.sessionId);
-            long maxEv = 0;
-            for (EventEntity e : evs) {
-                maxEv = Math.max(maxEv, e.tStartNs);
-                if (e.tEndNs > 0) maxEv = Math.max(maxEv, e.tEndNs);
-            }
-            s.endElapsedNs = RecoverUtil.endNs(s.startElapsedNs, s.lastFlushElapsedNs, maxSensor, maxEv);
-            for (EventEntity e : evs) {
-                if (e.tEndNs < 0) { // 진행 중이던 이벤트는 복구한 종료 시각에서 닫는다
-                    e.tEndNs = Math.max(s.endElapsedNs, e.tStartNs);
-                    dao.updateEvent(e);
+        synchronized (RECOVERY_LOCK) {
+            if (AppState.collecting) return;
+            AppDao dao = AppDatabase.get(c).dao();
+            for (SessionEntity s : dao.recordingSessions()) {
+                // 백그라운드 복구 중 새 세션이 시작됐을 수 있으므로 살아 있는 세션은 건드리지 않는다
+                if (AppState.collecting || s.sessionId.equals(AppState.sessionId)) continue;
+                File dir = new File(s.folderPath);
+                if (!dir.isDirectory()) { // 폴더가 사라진 세션: 복구할 것이 없으므로 aborted 로 확정(삭제 가능하게)
+                    s.status = "aborted";
+                    dao.updateSession(s);
+                    continue;
                 }
-            }
-            dao.updateSession(s);
-            File dir = new File(s.folderPath);
-            try {
-                SessionFiles.writeEvents(dir, dao.events(s.sessionId));
-                File f = new File(dir, "session.json");
-                if (f.isFile()) {
-                    String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-                    JSONObject o = new JSONObject(txt);
-                    o.put("end_status", "aborted");
-                    o.put("end_elapsed_ns", s.endElapsedNs);
-                    o.put("recovered_from_abort", true);
-                    JSONArray beeps = new JSONArray(); // Room 에 남은 동기음 시각으로 복원(포켓 녹음 정렬 기준점)
-                    if (s.syncStartNs != 0) beeps.put(new JSONObject().put("kind", "start").put("t_elapsed_ns", s.syncStartNs));
-                    if (s.syncEndNs != 0) beeps.put(new JSONObject().put("kind", "end").put("t_elapsed_ns", s.syncEndNs));
-                    o.put("sync_beeps", beeps);
-                    long[] rr = {s.accRows, s.gyrRows, s.magRows, s.grvRows, s.prsRows};
-                    o.put("rows", new JSONObject().put("sensors", rr[0] + rr[1] + rr[2] + rr[3] + rr[4])
-                            .put("wifi", s.wifiRows).put("scans", s.scanRows));
-                    o.put("gap_over_500ms_count", s.gapOver500msCount);
-                    o.put("max_gap_ms", s.maxGapMs);
-                    JSONArray sensors = o.optJSONArray("sensors");
-                    if (sensors != null) {
-                        for (int k = 0; k < sensors.length(); k++) {
-                            JSONObject so = sensors.getJSONObject(k);
-                            int idx = java.util.Arrays.asList(SensorRecorder.NAMES).indexOf(so.optString("name_key"));
-                            if (idx >= 0) so.put("rows", rr[idx]);
-                        }
+                // 남아 있는 데이터에서 종료 시각 복구: 하트비트·센서/Wi-Fi/스캔 마지막 시각·이벤트 시각 중 가장 늦은 값
+                long maxSensor = countRows(s);
+                List<EventEntity> evs = dao.events(s.sessionId);
+                long maxEv = 0;
+                for (EventEntity e : evs) {
+                    maxEv = Math.max(maxEv, e.tStartNs);
+                    if (e.tEndNs > 0) maxEv = Math.max(maxEv, e.tEndNs);
+                }
+                long end = RecoverUtil.endNs(s.startElapsedNs, s.lastFlushElapsedNs, maxSensor, maxEv);
+                for (EventEntity e : evs) {
+                    if (e.tEndNs < 0) { // 진행 중이던 이벤트는 복구한 종료 시각에서 닫는다(멱등)
+                        e.tEndNs = Math.max(end, e.tStartNs);
+                        dao.updateEvent(e);
                     }
-                    java.nio.file.Files.write(f.toPath(), o.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 }
-            } catch (Exception ignored) { }
+                try {
+                    SessionFiles.writeEvents(dir, dao.events(s.sessionId));
+                    patchRecoveredJson(new File(dir, "session.json"), s, end);
+                } catch (Exception e) {
+                    continue; // 상태를 바꾸지 않는다 → 다음 실행 때 재시도
+                }
+                s.endElapsedNs = end;
+                s.status = "aborted";
+                dao.updateSession(s);
+            }
         }
+    }
+
+    /** session.json 을 임시 파일 → 원자적 교체로 갱신. 파일이 아예 없으면(초기 쓰기 실패) 건너뛴다. */
+    private static void patchRecoveredJson(File f, SessionEntity s, long end) throws Exception {
+        if (!f.isFile()) return;
+        String txt = new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        JSONObject o = new JSONObject(txt);
+        o.put("end_status", "aborted");
+        o.put("end_elapsed_ns", end);
+        o.put("recovered_from_abort", true);
+        JSONArray beeps = new JSONArray(); // Room 에 남은 동기음 시각으로 복원(포켓 녹음 정렬 기준점)
+        if (s.syncStartNs != 0) beeps.put(new JSONObject().put("kind", "start").put("t_elapsed_ns", s.syncStartNs));
+        if (s.syncEndNs != 0) beeps.put(new JSONObject().put("kind", "end").put("t_elapsed_ns", s.syncEndNs));
+        o.put("sync_beeps", beeps);
+        long[] rr = {s.accRows, s.gyrRows, s.magRows, s.grvRows, s.prsRows};
+        o.put("rows", new JSONObject().put("sensors", rr[0] + rr[1] + rr[2] + rr[3] + rr[4])
+                .put("wifi", s.wifiRows).put("scans", s.scanRows));
+        o.put("gap_over_500ms_count", s.gapOver500msCount);
+        o.put("max_gap_ms", s.maxGapMs);
+        JSONArray sensors = o.optJSONArray("sensors");
+        if (sensors != null) {
+            for (int k = 0; k < sensors.length(); k++) {
+                JSONObject so = sensors.getJSONObject(k);
+                int idx = java.util.Arrays.asList(SensorRecorder.NAMES).indexOf(so.optString("name_key"));
+                if (idx >= 0) so.put("rows", rr[idx]);
+            }
+        }
+        File tmp = new File(f.getParentFile(), "session.json.tmp");
+        java.nio.file.Files.write(tmp.toPath(), o.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 
     /** 비정상 종료 세션: 파일에서 행 수를 다시 센다(통계는 정상 종료 때만 저장되므로). */

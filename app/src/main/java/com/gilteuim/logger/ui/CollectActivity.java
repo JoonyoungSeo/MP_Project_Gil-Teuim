@@ -23,6 +23,7 @@ public class CollectActivity extends BaseActivity {
     private TextView timer, stats, marking, reduced, lobbyMsg;
     private ChipGroup kindGroup;
     private MaterialButton btnStart, btnEnd;
+    private View btnLobby, btnStop;
     private boolean everRan;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -33,8 +34,12 @@ public class CollectActivity extends BaseActivity {
                 stats.setText(getString(R.string.stats_fmt, AppState.rowsTotal, AppState.wifiRows, AppState.scanCount, AppState.gapCount));
                 String k = AppState.openEventKind;
                 marking.setText(k == null ? "" : getString(R.string.marking_fmt, k));
-                btnStart.setEnabled(k == null);
-                btnEnd.setEnabled(k != null);
+                boolean stopping = AppState.stopping;
+                btnStart.setEnabled(k == null && !stopping);
+                btnEnd.setEnabled(k != null && !stopping);
+                btnLobby.setEnabled(!stopping);
+                btnStop.setEnabled(!stopping);
+                if (stopping) marking.setText(R.string.stopping_msg);
                 lobbyMsg.setText(AppState.lobbyMarkCount == 0 ? "" : getString(R.string.lobby_msg_fmt, AppState.lobbyMarkCount, AppState.lobbyMarkMsg));
                 reduced.setVisibility(AppState.reduced ? View.VISIBLE : View.GONE);
             } else if (everRan) {
@@ -65,6 +70,8 @@ public class CollectActivity extends BaseActivity {
         kindGroup = findViewById(R.id.kind_group);
         btnStart = findViewById(R.id.btn_mark_start);
         btnEnd = findViewById(R.id.btn_mark_end);
+        btnLobby = findViewById(R.id.btn_lobby);
+        btnStop = findViewById(R.id.btn_stop);
         btnStart.setOnClickListener(v -> {
             // 버튼을 누른 시각을 그대로 전달(서비스 도착 지연 제거). 비탑승도 동일 동작.
             long t = SystemClock.elapsedRealtimeNanos();
@@ -82,6 +89,9 @@ public class CollectActivity extends BaseActivity {
         findViewById(R.id.btn_lobby).setOnClickListener(v ->
                 startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_LOBBY_MARK)));
         findViewById(R.id.btn_stop).setOnClickListener(v -> {
+            // 종료가 수락되면 즉시 모든 컨트롤을 잠근다(서비스가 센서를 비우는 동안 들어온 마킹이 이벤트 경계를 깨지 않도록)
+            AppState.stopping = true;
+            btnStart.setEnabled(false); btnEnd.setEnabled(false); btnLobby.setEnabled(false); btnStop.setEnabled(false);
             startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_STOP));
             everRan = true;
         });

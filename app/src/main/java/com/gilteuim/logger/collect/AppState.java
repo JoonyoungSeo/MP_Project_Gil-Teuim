@@ -25,6 +25,8 @@ public final class AppState {
     public static volatile String openEventKind = null;
     public static volatile long gapCount = 0;
     public static volatile boolean reduced = false;
+    /** 종료가 수락되어 마무리 중(마킹·로비 도착 버튼 비활성화용). */
+    public static volatile boolean stopping = false;
     public static volatile String lobbyMarkMsg = "";
     /** 서비스가 세션을 중단한 이유(저장 실패 등). UI 가 표시하고 비운다. */
     public static volatile String errorMsg = null;

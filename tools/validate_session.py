@@ -279,20 +279,46 @@ def validate_session(files, name):
 
 
 def load_sources(path):
+    """입력(ZIP 또는 폴더)을 읽는다. 읽기/디코딩 실패는 해당 세션에만 기록하고 나머지는 계속 읽는다.
+
+    반환: (sessions {sid: {파일명: 텍스트}}, load_errors {sid: [메시지]}, path_error 또는 None)
+    path_error 는 입력 자체를 못 연 경우(손상된 ZIP, 없는 경로 등)다.
+    """
     p = Path(path)
-    sessions = {}
-    if p.is_dir():
-        dirs = [p] if (p / "session.json").exists() else [d for d in p.iterdir() if d.is_dir()]
-        for d in dirs:
-            sessions[d.name] = {f.name: f.read_text(encoding="utf-8") for f in d.iterdir() if f.is_file()}
-    else:
-        with zipfile.ZipFile(p) as z:
-            for n in z.namelist():
-                if n.endswith("/"):
-                    continue
-                sid, _, fname = n.partition("/")
-                sessions.setdefault(sid, {})[fname] = z.read(n).decode("utf-8")
-    return sessions
+    sessions, errs = {}, {}
+
+    def fail(sid, fname, e):
+        sessions.setdefault(sid, {})
+        errs.setdefault(sid, []).append(f"{fname}: 읽기/디코딩 실패 ({type(e).__name__}: {e})")
+
+    try:
+        if p.is_dir():
+            dirs = [p] if (p / "session.json").exists() else [d for d in p.iterdir() if d.is_dir()]
+            for d in dirs:
+                sessions.setdefault(d.name, {})
+                for f in d.iterdir():
+                    if not f.is_file():
+                        continue
+                    try:
+                        sessions[d.name][f.name] = f.read_text(encoding="utf-8")
+                    except (UnicodeDecodeError, OSError) as e:
+                        fail(d.name, f.name, e)
+        else:
+            with zipfile.ZipFile(p) as z:
+                for n in z.namelist():
+                    if n.endswith("/"):
+                        continue
+                    sid, _, fname = n.partition("/")
+                    if not fname:
+                        continue
+                    sessions.setdefault(sid, {})
+                    try:
+                        sessions[sid][fname] = z.read(n).decode("utf-8")
+                    except Exception as e:  # UnicodeDecodeError, BadZipFile(CRC), zlib.error, RuntimeError ...
+                        fail(sid, fname, e)
+    except (zipfile.BadZipFile, OSError) as e:
+        return {}, {}, f"{type(e).__name__}: {e}"
+    return sessions, errs, None
 
 
 def main():
@@ -302,13 +328,22 @@ def main():
     args = ap.parse_args()
     reports = []
     for path in args.paths:
-        for sid, files in load_sources(path).items():
+        name = Path(path).name
+        sessions, lerrs, perr = load_sources(path)
+        if perr:  # 입력 자체를 못 연 경우는 입력 경로 이름으로 보고하고 다음 입력으로 계속
+            bad = Report(name)
+            bad.err(f"입력을 열 수 없음: {perr}")
+            reports.append(bad)
+            continue
+        for sid, files in sessions.items():
             try:
-                reports.append(validate_session(files, f"{Path(path).name}:{sid}"))
+                rep = validate_session(files, f"{name}:{sid}")
             except Exception as e:  # 한 세션의 예기치 못한 손상이 다른 세션의 결과를 가리지 않도록
-                bad = Report(f"{Path(path).name}:{sid}")
-                bad.err(f"검증 중 예외: {type(e).__name__}: {e}")
-                reports.append(bad)
+                rep = Report(f"{name}:{sid}")
+                rep.err(f"검증 중 예외: {type(e).__name__}: {e}")
+            for m in lerrs.get(sid, []):
+                rep.err(m)
+            reports.append(rep)
     if not reports:
         print("검증할 세션이 없습니다.", file=sys.stderr)
         return 2

@@ -51,5 +51,50 @@ class ScanBudget(unittest.TestCase):
         self.assertTrue(run([(0, "bogus", "ok")]).errors)
 
 
+class Loading(unittest.TestCase):
+    def _zip(self, members):
+        import tempfile, zipfile
+        d = tempfile.mkdtemp()
+        zp = Path(d) / "t.zip"
+        with zipfile.ZipFile(zp, "w") as z:
+            for n, data in members.items():
+                z.writestr(n, data)
+        return zp
+
+    def test_invalid_utf8_member_is_isolated_per_session(self):
+        good = {f"good/{n}": "x\n" for n in ("session.json", "sensors.csv", "wifi.csv", "scans.csv", "events.csv")}
+        members = dict(good)
+        members["bad/sensors.csv"] = b"\xff\xfe\x00bad"  # 잘못된 UTF-8
+        members["bad/session.json"] = "{}"
+        zp = self._zip(members)
+        sessions, errs, perr = v.load_sources(str(zp))
+        self.assertIsNone(perr)
+        self.assertIn("good", sessions)
+        self.assertIn("bad", sessions)                 # 손상된 세션도 목록에 남는다
+        self.assertTrue(any("sensors.csv" in m for m in errs.get("bad", [])))
+        self.assertNotIn("good", errs)                 # 정상 세션은 영향을 받지 않는다
+
+    def test_unreadable_archive_reported_against_input_path(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        bad = d / "broken.zip"
+        bad.write_bytes(b"not a zip")
+        sessions, errs, perr = v.load_sources(str(bad))
+        self.assertEqual(sessions, {})
+        self.assertIn("BadZipFile", perr)
+
+    def test_main_continues_after_bad_input(self):
+        import tempfile, subprocess
+        d = Path(tempfile.mkdtemp())
+        bad = d / "broken.zip"
+        bad.write_bytes(b"not a zip")
+        good = self._zip({"s/session.json": "{}"})
+        out = subprocess.run([sys.executable, str(Path(__file__).parent / "validate_session.py"), str(bad), str(good)],
+                             capture_output=True, text=True)
+        self.assertIn("broken.zip", out.stdout)       # 입력 경로로 보고
+        self.assertIn("t.zip:s", out.stdout)          # 두 번째 입력도 처리됨
+        self.assertEqual(out.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
