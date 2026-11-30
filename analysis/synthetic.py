@@ -355,21 +355,25 @@ def generate_synthetic_session(
 
     (sess_dir / "sensors.csv").write_text("".join(sensor_lines), encoding="utf-8")
 
-    # Write wifi.csv and scans.csv
+    # Write wifi.csv and scans.csv (simulating S25 Ultra dual-band sweep: 2.4 GHz ~5.5 s lag, 5 GHz ~0.15 s lag)
     wifi_lines = [",".join(WIFI_HEADER) + "\n"]
     scan_lines = [",".join(SCANS_HEADER) + "\n"]
     scan_id = 0
 
-    scan_times: List[Tuple[float, str, str, str, bool]] = []
+    scan_times: List[Tuple[float, str, str, str, str]] = []  # (t_recv_s, floor, lobby, source, mode)
     for spec in event_specs:
         if spec["kind"] in ("elevator", "escalator") and spec.get("from_lobby"):
-            scan_times.append((max(1.0, spec["t_start_s"] - 1.5), spec["from_floor"], spec["from_lobby"], "active", False))
-            scan_times.append((max(1.0, spec["t_start_s"] - 0.8), "99", "stale_decoy", "passive", True))
+            # Pre-boarding completed scan (~1.0 s before boarding)
+            scan_times.append((max(1.0, spec["t_start_s"] - 1.0), spec["from_floor"], spec["from_lobby"], "active", "dualband"))
+            # Stale decoy scan (>20 s old -> excluded across 5/10/15/20 s windows)
+            scan_times.append((max(1.0, spec["t_start_s"] - 0.5), "99", "stale_decoy", "passive", "stale"))
+            # Post-boarding scan (t_recv > t_board even though t_seen < t_board -> must be rejected!)
+            scan_times.append((spec["t_start_s"] + 0.6, "98", "future_decoy", "passive", "post_board"))
     scan_times.sort(key=lambda x: x[0])
 
     # Respect 120s <= 4 active scans throttle rule in validate_session.py!
     active_ts_hist: List[int] = []
-    for t_scan_s, fl, lob, src, is_stale in scan_times:
+    for t_scan_s, fl, lob, src, mode in scan_times:
         scan_id += 1
         t_rec_ns = start_elapsed_ns + int(round(t_scan_s * 1e9))
         use_src = src
@@ -379,15 +383,28 @@ def generate_synthetic_session(
                 use_src = "passive"
             else:
                 active_ts_hist.append(t_rec_ns)
-        t_req_ns = t_rec_ns - 600_000_000 if use_src == "active" else -1
+        t_req_ns = t_rec_ns - 5_800_000_000 if use_src == "active" else -1
         scan_lines.append(
-            f"{scan_id},{'' if t_req_ns < 0 else t_req_ns},{t_rec_ns},{use_src},{'true' if not is_stale else 'false'},ok\n"
+            f"{scan_id},{'' if t_req_ns < 0 else t_req_ns},{t_rec_ns},{use_src},{'true' if mode != 'stale' else 'false'},ok\n"
         )
-        age_ns = 12_000_000_000 if is_stale else int(rng.integers(300_000_000, 2_000_000_000))
-        t_seen_us = max(0, (t_rec_ns - age_ns) // 1000)
-        for ap_id, base_rssi in _lobby_ap_pool(building_key, fl, lob):
+        for ap_idx, (ap_id, base_rssi) in enumerate(_lobby_ap_pool(building_key, fl, lob)):
             rssi = int(base_rssi + rng.integers(-3, 4))
-            wifi_lines.append(f"{scan_id},{t_rec_ns},{t_seen_us},{ap_id},{rssi},5180,0\n")
+            if mode == "stale":
+                age_from_recv_ns = 25_000_000_000
+                freq = 2437
+            elif mode == "post_board":
+                age_from_recv_ns = 1_200_000_000  # t_seen is before t_board, but t_recv is AFTER t_board!
+                freq = 5180
+            elif ap_idx < 3:
+                # 2.4 GHz APs visited ~5.3-5.9 s before scan completion (total age from t_board ~6.5 s)
+                age_from_recv_ns = int(rng.integers(5_300_000_000, 5_900_000_000))
+                freq = 2412 + ap_idx * 25
+            else:
+                # 5 GHz APs visited ~0.1-0.2 s before scan completion (total age from t_board ~1.1 s)
+                age_from_recv_ns = int(rng.integers(100_000_000, 250_000_000))
+                freq = 5180 + (ap_idx - 3) * 40
+            t_seen_us = max(0, (t_rec_ns - age_from_recv_ns) // 1000)
+            wifi_lines.append(f"{scan_id},{t_rec_ns},{t_seen_us},{ap_id},{rssi},{freq},0\n")
 
     (sess_dir / "wifi.csv").write_text("".join(wifi_lines), encoding="utf-8")
     (sess_dir / "scans.csv").write_text("".join(scan_lines), encoding="utf-8")

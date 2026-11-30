@@ -139,3 +139,53 @@ def test_raw_kind_mapping_includes_moving_walk() -> None:
     for neg in ("stairs", "wait", "pass", "ordinary", "moving_walk"):
         assert map_kind_to_target(neg) == "neither"
 
+
+def test_wifi_reid_causality_dualband_and_empty_wifi(tmp_path: Path) -> None:
+    """Verify S25 Ultra Wi-Fi lookback (default 15 s, 5/10/20 s sensitivity), post-boarding block, and empty wifi.csv."""
+    from analysis.reid import extract_fresh_wifi_top_aps
+    from analysis.schema import WifiObs
+
+    t_board = 200_000_000_000  # 200.0 s
+    obs = [
+        # 5 GHz AP from scan completed 1 s before boarding, seen 1.1 s before boarding -> included in 5/10/15/20 s
+        WifiObs(1, t_board - 1_000_000_000, (t_board - 1_100_000_000) // 1000, "ap_5g", -55, 5180, False),
+        # 2.4 GHz AP from SAME pre-boarding scan, seen 6.5 s before boarding -> excluded at 5 s, included at 10/15/20 s
+        WifiObs(1, t_board - 1_000_000_000, (t_board - 6_500_000_000) // 1000, "ap_24g", -50, 2412, False),
+        # Older AP seen 18 s before boarding -> excluded at 15 s, included at 20 s
+        WifiObs(2, t_board - 12_000_000_000, (t_board - 18_000_000_000) // 1000, "ap_18s", -48, 2437, False),
+        # Post-boarding scan (t_recv > t_board) even though t_seen < t_board -> STRICTLY FORBIDDEN at every window!
+        WifiObs(3, t_board + 500_000_000, (t_board - 500_000_000) // 1000, "ap_future_leak", -40, 5220, False),
+    ]
+
+    aps_5 = extract_fresh_wifi_top_aps(obs, t_board, max_age_s=5.0)
+    aps_10 = extract_fresh_wifi_top_aps(obs, t_board, max_age_s=10.0)
+    aps_15 = extract_fresh_wifi_top_aps(obs, t_board, max_age_s=15.0)
+    aps_20 = extract_fresh_wifi_top_aps(obs, t_board, max_age_s=20.0)
+
+    assert set(aps_5.keys()) == {"ap_5g"}
+    assert set(aps_10.keys()) == {"ap_5g", "ap_24g"}
+    assert set(aps_15.keys()) == {"ap_5g", "ap_24g"}
+    assert set(aps_20.keys()) == {"ap_5g", "ap_24g", "ap_18s"}
+    for m in (aps_5, aps_10, aps_15, aps_20):
+        assert "ap_future_leak" not in m
+
+    # Reduced-mode session (location permission denied -> empty wifi.csv) must load cleanly without crashing
+    sched = [{"kind": "elevator", "duration_s": 10.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 2}]
+    sdir = generate_synthetic_session(
+        tmp_path,
+        session_id="sess_no_wifi",
+        building_key="inha_60th",
+        start_kst="2026-12-05T10:00:00+09:00",
+        split_role="train",
+        carry="hand_view",
+        schedule=sched,
+        seed=55,
+    )
+    (sdir / "wifi.csv").write_text("", encoding="utf-8")
+    (sdir / "scans.csv").write_text("", encoding="utf-8")
+    loaded = load_sessions(sdir)
+    assert len(loaded) == 1
+    assert loaded[0].wifi == []
+    assert loaded[0].scans == []
+
+

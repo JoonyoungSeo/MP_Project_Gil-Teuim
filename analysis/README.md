@@ -38,6 +38,7 @@ python -m analysis.run \
 - `--full-factorial`: 핵심 5개 모델(`baseline`, `+gravity`, `+pressure`, `+context`, `full`) 대신 2×2×2 전체 8개 조합 평가
 - `--classifier gbm`: 기본 로지스틱 회귀(`logreg`) 대신 소형 트리(`gbm`)로 비교
 - `--bootstrap 2000`: 세션 단위 짝지은 부트스트랩 반복 횟수
+- `--wifi-max-age-s 15.0`: 로비 재식별 Wi-Fi 관측 창 기본값(초). `t_recv <= t_board` 및 `t_seen >= t_board - W` 조건을 적용하며 5/10/15/20 s 민감도 표를 함께 보고합니다.
 
 ## 3. 합성 데이터 검증 및 테스트 실행
 

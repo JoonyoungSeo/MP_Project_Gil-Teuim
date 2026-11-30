@@ -225,9 +225,11 @@ def _plot_lobby_reid(reid_res: Dict[str, Any], out_path: Path) -> Optional[str]:
 
     x = np.arange(len(labels))
     width = 0.34
+    win_s = reid_res.get("primary_wifi_max_age_s", 15.0)
+    win_lbl = f"{int(win_s)}s" if float(win_s).is_integer() else f"{win_s:g}s"
     fig, ax = plt.subplots(figsize=(7.2, 4.2))
     b1 = ax.bar(x - width / 2, vals_off, width=width, label="Without Wi-Fi (PRS+MAG)", color="#64748b")
-    b2 = ax.bar(x + width / 2, vals_on, width=width, label="With Fresh Wi-Fi (<=5s)", color="#0284c7")
+    b2 = ax.bar(x + width / 2, vals_on, width=width, label=f"With Wi-Fi (t_recv<=t_b, >={win_lbl})", color="#0284c7")
     for i, (_, _, tgt) in enumerate(metrics):
         ax.hlines(tgt, i - 0.42, i + 0.42, colors="#16a34a", linestyles="--", linewidth=1.4,
                   label="Prereg Target" if i == 0 else None)
@@ -456,13 +458,20 @@ def generate_report(
     # Secondary Analysis (b): Lobby Re-ID
     reid = results.get("lobby_reid")
     if reid:
+        win_s = reid.get("primary_wifi_max_age_s", 15.0)
+        win_lbl = f"{int(win_s)}s" if float(win_s).is_integer() else f"{win_s:g}s"
         lines.append("## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 (Wi-Fi 포함 vs 제외)")
+        lines.append(
+            f"- Wi-Fi 규칙: 승차 전 수신 완료(`t_recv <= t_board`) 스캔 중 `t_seen >= t_board - {win_lbl}` 관측만 사용 "
+            "(승차 이후 수신 스캔 사용 금지)."
+        )
+        lines.append("")
         if fig_reid:
             lines.append(f"![Lobby Re-ID](figures/{fig_reid})")
             lines.append("")
-        lines.append("| Mode | True Rides | Missed | Abstained | Fresh Wi-Fi Hits | Arrival Floor Acc | Lobby Auto Precision | Lobby Auto Rate | Correct Coverage |")
+        lines.append("| Mode | True Rides | Missed | Abstained | Wi-Fi Hits | Arrival Floor Acc | Lobby Auto Precision | Lobby Auto Rate | Correct Coverage |")
         lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
-        for key, label in (("with_wifi", "With Fresh Wi-Fi (<=5s)"), ("without_wifi", "Without Wi-Fi (PRS+MAG)")):
+        for key, label in (("with_wifi", f"With Wi-Fi (<= {win_lbl})"), ("without_wifi", "Without Wi-Fi (PRS+MAG)")):
             r = reid.get(key)
             if not r:
                 continue
@@ -473,6 +482,20 @@ def generate_report(
                 f"{_fmt_pct(r.get('lobby_auto_rate'))} | {_fmt_pct(r.get('lobby_correct_coverage'))} |"
             )
         lines.append("")
+
+        sens = reid.get("sensitivity_by_window_s", {})
+        if sens:
+            lines.append("### 7.1 Wi-Fi 관측 창 민감도 분석 (`t_recv <= t_board`, `t_seen >= t_board - W`)")
+            lines.append("| Window W | Wi-Fi Hits | Arrival Floor Acc | Lobby Auto Precision | Lobby Auto Rate | Correct Coverage |")
+            lines.append("|---|---:|---:|---:|---:|---:|")
+            for wkey, r in sens.items():
+                tag = f"**{wkey} (primary)**" if wkey == win_lbl else wkey
+                lines.append(
+                    f"| {tag} | {r.get('n_fresh_wifi_hits', 0)} | "
+                    f"{_fmt_pct(r.get('arrival_floor_accuracy'))} | {_fmt_pct(r.get('lobby_auto_precision'))} | "
+                    f"{_fmt_pct(r.get('lobby_auto_rate'))} | {_fmt_pct(r.get('lobby_correct_coverage'))} |"
+                )
+            lines.append("")
 
     # Failure cases
     lines.append(f"## 8. 실패 사례 목록 및 시각화 (`{primary_split}`, 모델: `{failure_model_label}`)")

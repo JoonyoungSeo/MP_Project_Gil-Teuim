@@ -22,7 +22,7 @@ from .metrics import (
 )
 from .models import TrainedClassifier, fit_and_tune_classifier, labels_to_array
 from .preprocess import preprocess_session
-from .reid import evaluate_lobby_reid, fit_lobby_reid_model
+from .reid import DEFAULT_WIFI_MAX_AGE_S, evaluate_lobby_reid_suite
 from .report import generate_report
 from .schema import (
     HARD_NEGATIVE_KINDS,
@@ -92,6 +92,7 @@ def run_pipeline(
     freeze_manifest_path: Optional[Path | str] = None,
     n_bootstrap: int = 2000,
     seed: int = 42,
+    wifi_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
 ) -> Dict[str, Any]:
     """Run the full Gil-Teuim analysis pipeline and generate report, figures, and exported model."""
     out_path = Path(out_dir)
@@ -305,7 +306,6 @@ def run_pipeline(
             hard_negative_analysis["without_hard_negatives"] = None
 
     # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification on A1 (inha_60th)
-    reid_model = fit_lobby_reid_model(by_role["train"], prep_by_sid, target_building="inha_60th")
     reid_eval_role = "test_internal" if by_role["test_internal"] else ("val" if by_role["val"] else "train")
     reid_preds = full_preds_by_split.get(reid_eval_role)
     if reid_preds is None:
@@ -316,15 +316,15 @@ def run_pipeline(
             prep_by_sid,
             win_by_role[reid_eval_role],
         )
-    lobby_reid = {
-        "eval_split": reid_eval_role,
-        "with_wifi": evaluate_lobby_reid(
-            reid_model, by_role[reid_eval_role], prep_by_sid, reid_preds, target_building="inha_60th", use_wifi=True
-        ),
-        "without_wifi": evaluate_lobby_reid(
-            reid_model, by_role[reid_eval_role], prep_by_sid, reid_preds, target_building="inha_60th", use_wifi=False
-        ),
-    }
+    lobby_reid = evaluate_lobby_reid_suite(
+        train_sessions=by_role["train"],
+        test_sessions=by_role[reid_eval_role],
+        prep_by_session=prep_by_sid,
+        preds_by_session=reid_preds,
+        target_building="inha_60th",
+        primary_max_age_s=wifi_max_age_s,
+    )
+    lobby_reid["eval_split"] = reid_eval_role
 
     # Export final model + Java reference vectors (from val/train windows, never touching B!)
     sample_windows = win_by_role["val"] if win_by_role["val"] else win_by_role["train"]
@@ -436,6 +436,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--bootstrap", type=int, default=2000, help="Number of paired session bootstrap replicates (default: 2000)")
     p.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    p.add_argument(
+        "--wifi-max-age-s",
+        type=float,
+        default=DEFAULT_WIFI_MAX_AGE_S,
+        help="Primary Wi-Fi lookback window in seconds (t_recv <= t_board and t_seen >= t_board - window; default: 15.0)",
+    )
     return p
 
 
@@ -452,6 +458,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             freeze_manifest_path=args.freeze_manifest,
             n_bootstrap=args.bootstrap,
             seed=args.seed,
+            wifi_max_age_s=args.wifi_max_age_s,
         )
     except ExternalTestLockError as exc:
         print(f"EXTERNAL TEST LOCK ERROR: {exc}")

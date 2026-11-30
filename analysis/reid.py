@@ -2,7 +2,13 @@
 
 Combines:
 1. Relative barometric pressure floor estimation (3 s stable median delta vs training floor model).
-2. Fresh Wi-Fi AP set Jaccard similarity (t_recv_ns <= t_ref_ns and 0 <= age <= 5 s, top-K by RSSI).
+2. Fresh Wi-Fi AP set Jaccard similarity:
+   - Based on S25 Ultra diagnostics (full sweep takes 5.7-6.0 s; 2.4 GHz APs are stamped 5.3-6.0 s
+     before scan result reception while 5 GHz APs are ~0.1 s before), uses AP observations from
+     scans whose result reception completed strictly before boarding (`t_recv_ns <= t_board_ns`,
+     preventing future leakage) and whose channel observation satisfies
+     `t_seen_ns >= t_board_ns - max_age_s` (default `max_age_s = 15.0 s`, parameterized).
+   - Sensitivity analysis evaluates `5 s`, `10 s`, `15 s` (primary), and `20 s` windows.
 3. Pre-ride 2 s magnetic field magnitude median & dispersion (IQR) standardized distance.
 
 Compares with-Wi-Fi vs without-Wi-Fi and reports:
@@ -24,7 +30,8 @@ import numpy as np
 from .decoding import match_events_1to1
 from .schema import POSITIVE_CLASSES, EventRecord, PredictedEvent, PreprocessedSession, SessionData, WifiObs
 
-FRESH_WIFI_MAX_AGE_NS = 5_000_000_000  # 5 s freshness cutoff
+DEFAULT_WIFI_MAX_AGE_S = 15.0
+WIFI_SENSITIVITY_WINDOWS_S: Tuple[float, ...] = (5.0, 10.0, 15.0, 20.0)
 TOP_K_APS = 5
 MAG_WINDOW_NS = 2_000_000_000          # 2 s before boarding
 PRS_STABLE_NS = 3_000_000_000          # 3 s stable median before/after ride
@@ -80,17 +87,24 @@ def _extract_pre_ride_mag(prep: PreprocessedSession, t_ref_ns: int) -> Optional[
 
 def extract_fresh_wifi_top_aps(
     wifi_obs: Sequence[WifiObs],
-    t_ref_ns: int,
-    max_age_ns: int = FRESH_WIFI_MAX_AGE_NS,
+    t_board_ns: int,
+    max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
     top_k: int = TOP_K_APS,
 ) -> Dict[str, int]:
-    """Return top-K APs (ap_id -> max rssi_dbm) observed before t_ref_ns with observation age <= 5 s."""
+    """Return top-K APs (ap_id -> max rssi_dbm) from scans completed before boarding within `max_age_s`.
+
+    Strict causality rule:
+    1. `t_recv_ns <= t_board_ns` (scan result reception finished before boarding; post-boarding scans forbidden).
+    2. `t_board_ns - max_age_ns <= t_seen_ns <= t_board_ns` (within lookback window, default 15 s).
+    """
+    max_age_ns = int(round(max_age_s * 1e9))
+    min_seen_ns = t_board_ns - max_age_ns
     best_rssi: Dict[str, int] = {}
     for w in wifi_obs:
-        if w.t_recv_ns > t_ref_ns:
+        if w.t_recv_ns > t_board_ns:
             continue
-        age_ns = t_ref_ns - w.t_seen_ns
-        if 0 <= age_ns <= max_age_ns:
+        t_seen = w.t_seen_ns
+        if min_seen_ns <= t_seen <= t_board_ns:
             prev = best_rssi.get(w.ap_id)
             if prev is None or w.rssi_dbm > prev:
                 best_rssi[w.ap_id] = w.rssi_dbm
@@ -126,6 +140,7 @@ class LobbyReIDModel:
     mag_med_std: float
     mag_iqr_mean: float
     mag_iqr_std: float
+    wifi_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S
     min_score: float = 0.25
     min_margin: float = 0.06
 
@@ -134,6 +149,7 @@ def fit_lobby_reid_model(
     train_sessions: Sequence[SessionData],
     prep_by_session: Dict[str, PreprocessedSession],
     target_building: str = "inha_60th",
+    wifi_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
 ) -> Optional[LobbyReIDModel]:
     """Build floor pressure model and registered lobby fingerprints strictly from training sessions."""
     bldg_sessions = [s for s in train_sessions if s.building_key == target_building]
@@ -180,7 +196,7 @@ def fit_lobby_reid_model(
                 tmpl = templates.setdefault(
                     key, LobbyTemplate(s.building_key, ev.from_floor, ev.from_lobby)
                 )
-                aps = extract_fresh_wifi_top_aps(s.wifi, ev.t_start_ns)
+                aps = extract_fresh_wifi_top_aps(s.wifi, ev.t_start_ns, max_age_s=wifi_max_age_s)
                 if aps:
                     tmpl.ap_sets.append(set(aps.keys()))
                 mag_feat = _extract_pre_ride_mag(prep, ev.t_start_ns)
@@ -212,6 +228,7 @@ def fit_lobby_reid_model(
         mag_med_std=med_std,
         mag_iqr_mean=iqr_mean,
         mag_iqr_std=iqr_std,
+        wifi_max_age_s=float(wifi_max_age_s),
     )
 
 
@@ -286,12 +303,17 @@ def evaluate_lobby_reid(
     preds_by_session: Dict[str, List[PredictedEvent]],
     target_building: str = "inha_60th",
     use_wifi: bool = True,
+    wifi_max_age_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Evaluate floor & lobby re-ID using detector-predicted ride events (replay mode)."""
+    eff_max_age_s = float(wifi_max_age_s) if wifi_max_age_s is not None else (
+        model.wifi_max_age_s if model is not None else DEFAULT_WIFI_MAX_AGE_S
+    )
     if model is None:
         return {
             "available": False,
             "use_wifi": use_wifi,
+            "wifi_max_age_s": eff_max_age_s,
             "n_true_rides": 0,
             "arrival_floor_accuracy": None,
             "lobby_auto_precision": None,
@@ -349,7 +371,11 @@ def evaluate_lobby_reid(
             if ge.to_floor and pred_to_floor == ge.to_floor:
                 n_arrival_correct += 1
 
-            fresh_aps = set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns).keys()) if use_wifi else set()
+            fresh_aps = (
+                set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns, max_age_s=eff_max_age_s).keys())
+                if use_wifi
+                else set()
+            )
             if fresh_aps:
                 n_fresh_wifi_hits += 1
             mag_feat = _extract_pre_ride_mag(prep, pe.t_start_ns)
@@ -371,7 +397,11 @@ def evaluate_lobby_reid(
         for pe in fps:
             p_start = _slice_prs_median(prep, pe.t_start_ns - PRS_STABLE_NS, pe.t_start_ns, pe.t_start_ns)
             pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start) or ref_floor
-            fresh_aps = set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns).keys()) if use_wifi else set()
+            fresh_aps = (
+                set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns, max_age_s=eff_max_age_s).keys())
+                if use_wifi
+                else set()
+            )
             mag_feat = _extract_pre_ride_mag(prep, pe.t_start_ns)
             pred_lobby, score, margin = _score_lobby_candidates(
                 model, pred_from_floor, fresh_aps, mag_feat, use_wifi=use_wifi
@@ -387,6 +417,7 @@ def evaluate_lobby_reid(
     return {
         "available": n_true_rides > 0,
         "use_wifi": use_wifi,
+        "wifi_max_age_s": eff_max_age_s,
         "target_building": target_building,
         "hpa_per_floor": round(model.hpa_per_floor, 4),
         "n_registered_lobbies": len(model.templates),
@@ -400,4 +431,64 @@ def evaluate_lobby_reid(
         "lobby_auto_precision": float(lobby_prec),
         "lobby_auto_rate": float(lobby_auto_rate) if lobby_auto_rate is not None else None,
         "lobby_correct_coverage": float(lobby_correct_cov) if lobby_correct_cov is not None else None,
+    }
+
+
+def evaluate_lobby_reid_suite(
+    train_sessions: Sequence[SessionData],
+    test_sessions: Sequence[SessionData],
+    prep_by_session: Dict[str, PreprocessedSession],
+    preds_by_session: Dict[str, List[PredictedEvent]],
+    target_building: str = "inha_60th",
+    primary_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
+    sensitivity_windows_s: Sequence[float] = WIFI_SENSITIVITY_WINDOWS_S,
+) -> Dict[str, Any]:
+    """Run primary lobby re-ID (default 15 s Wi-Fi vs no Wi-Fi) plus 5/10/15/20 s window sensitivity."""
+    primary_model = fit_lobby_reid_model(
+        train_sessions, prep_by_session, target_building=target_building, wifi_max_age_s=primary_max_age_s
+    )
+    with_wifi = evaluate_lobby_reid(
+        primary_model,
+        test_sessions,
+        prep_by_session,
+        preds_by_session,
+        target_building=target_building,
+        use_wifi=True,
+        wifi_max_age_s=primary_max_age_s,
+    )
+    without_wifi = evaluate_lobby_reid(
+        primary_model,
+        test_sessions,
+        prep_by_session,
+        preds_by_session,
+        target_building=target_building,
+        use_wifi=False,
+        wifi_max_age_s=primary_max_age_s,
+    )
+
+    windows_ordered = sorted({float(w) for w in sensitivity_windows_s} | {float(primary_max_age_s)})
+    sensitivity: Dict[str, Dict[str, Any]] = {}
+    for w_s in windows_ordered:
+        key = f"{int(w_s)}s" if float(w_s).is_integer() else f"{w_s:g}s"
+        if abs(w_s - primary_max_age_s) < 1e-9:
+            sensitivity[key] = with_wifi
+        else:
+            m_w = fit_lobby_reid_model(
+                train_sessions, prep_by_session, target_building=target_building, wifi_max_age_s=w_s
+            )
+            sensitivity[key] = evaluate_lobby_reid(
+                m_w,
+                test_sessions,
+                prep_by_session,
+                preds_by_session,
+                target_building=target_building,
+                use_wifi=True,
+                wifi_max_age_s=w_s,
+            )
+
+    return {
+        "primary_wifi_max_age_s": float(primary_max_age_s),
+        "with_wifi": with_wifi,
+        "without_wifi": without_wifi,
+        "sensitivity_by_window_s": sensitivity,
     }

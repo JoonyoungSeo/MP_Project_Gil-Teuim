@@ -68,16 +68,19 @@ def test_full_pipeline_e2e_locked_then_unlocked(tmp_path: Path) -> None:
     assert hn["with_hard_negatives"] is not None
     assert hn["without_hard_negatives"] is not None
 
-    # Secondary analysis (b): lobby re-ID with fresh Wi-Fi beats or matches without Wi-Fi
+    # Secondary analysis (b): lobby re-ID with 15 s Wi-Fi beats/matches without Wi-Fi, plus 5/10/15/20 s sensitivity
     reid = res["lobby_reid"]
+    assert reid["primary_wifi_max_age_s"] == 15.0
     assert reid["with_wifi"]["available"] is True
     assert reid["with_wifi"]["arrival_floor_accuracy"] >= 0.75
     assert reid["with_wifi"]["lobby_auto_precision"] >= reid["without_wifi"]["lobby_auto_precision"]
+    assert set(reid["sensitivity_by_window_s"].keys()) == {"5s", "10s", "15s", "20s"}
 
-    # Report & figures generated, with prominent synthetic-data warning
+    # Report & figures generated, with prominent synthetic-data warning and Wi-Fi sensitivity section
     report_txt = (out_unlocked / "report.md").read_text(encoding="utf-8")
     assert "합성 데이터" in report_txt
     assert "실제 연구 결과가 아닙니다" in report_txt
+    assert "Wi-Fi 관측 창 민감도 분석" in report_txt
     assert (out_unlocked / "figures" / "ablation_f1.png").is_file()
     assert (out_unlocked / "figures" / "confusion_matrix_full_vs_baseline.png").is_file()
     assert (out_unlocked / "figures" / "bootstrap_ci.png").is_file()
