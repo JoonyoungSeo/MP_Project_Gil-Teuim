@@ -1,0 +1,51 @@
+# 길트임(Gil-Teuim) Python 분석 파이프라인
+
+실제 Android 수집 앱(`ao/sensor-logger-app/root`)이 내보낸 세션 폴더 또는 ZIP 아카이브(`session.json`, `sensors.csv`, `wifi.csv`, `scans.csv`, `events.csv`)를 입력으로 받아, 전처리 → 창 분할 → 분리 비교(ablation) 학습·튜닝 → 사건 디코딩 → 창/사건/부트스트랩/입구 재식별 평가 → Markdown+PNG 리포트 → Java 이식용 모델 및 참조 테스트 벡터 내보내기까지 한 번에 실행합니다.
+
+사전 등록 연구 설계 및 H1 판정 기준은 [PREREGISTRATION.md](PREREGISTRATION.md)를 참고하세요.
+
+## 1. 환경 설정 (Python 3.12 권장)
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## 2. 실행 방법
+
+### 2.1 1단계: 학습·검증·내부시험 및 모델 동결 (외부 시험 건물 B 잠금 상태)
+```bash
+python -m analysis.run --data /path/to/sessions --out /tmp/gilteuim_run
+```
+- `ganseok_stn` (`test_external`) 세션은 자동으로 제외되며, 동결된 모델과 문턱의 SHA-256 해시가 `<out>/freeze_manifest.json`에 저장됩니다.
+- 산출물:
+  - `report.md`, `figures/*.png`, `results.json`
+  - `freeze_manifest.json`
+  - `model_export.json`, `java_reference_vectors.json`
+
+### 2.2 2단계: 동결 후 외부 시험 건물 B(`ganseok_stn`) 잠금 해제 평가
+```bash
+python -m analysis.run \
+  --data /path/to/sessions \
+  --out /tmp/gilteuim_run_external \
+  --unlock-external-test \
+  --freeze-manifest /tmp/gilteuim_run/freeze_manifest.json
+```
+- `--freeze-manifest`의 동결 해시가 현재 학습·검증 산출물과 일치하지 않으면 코드 수준 잠금(`ExternalTestLockError`)으로 즉시 중단됩니다.
+
+### 2.3 선택 옵션
+- `--full-factorial`: 핵심 5개 모델(`baseline`, `+gravity`, `+pressure`, `+context`, `full`) 대신 2×2×2 전체 8개 조합 평가
+- `--classifier gbm`: 기본 로지스틱 회귀(`logreg`) 대신 소형 트리(`gbm`)로 비교
+- `--bootstrap 2000`: 세션 단위 짝지은 부트스트랩 반복 횟수
+
+## 3. 합성 데이터 검증 및 테스트 실행
+
+```bash
+pytest -v
+```
+또는 합성 데이터를 생성해 CLI를 직접 실행할 수 있습니다 (합성 결과 리포트 상단에 비연구 검증용 경고가 표시됩니다):
+```bash
+python -m analysis.synthetic --out /tmp/gilteuim_synth_data
+python -m analysis.run --data /tmp/gilteuim_synth_data --out /tmp/gilteuim_synth_out
+```

@@ -1,0 +1,403 @@
+"""Floor & entrance (lobby) re-identification without floor plans (secondary analysis b).
+
+Combines:
+1. Relative barometric pressure floor estimation (3 s stable median delta vs training floor model).
+2. Fresh Wi-Fi AP set Jaccard similarity (t_recv_ns <= t_ref_ns and 0 <= age <= 5 s, top-K by RSSI).
+3. Pre-ride 2 s magnetic field magnitude median & dispersion (IQR) standardized distance.
+
+Compares with-Wi-Fi vs without-Wi-Fi and reports:
+- Arrival floor accuracy (denominator = all true rides, including missed & abstained)
+- Auto-proposed lobby precision (denominator = all auto-proposals, including false & duplicate proposals)
+- Auto-proposal rate / coverage (denominator = all true rides, including missed & abstained)
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+from .decoding import match_events_1to1
+from .schema import POSITIVE_CLASSES, EventRecord, PredictedEvent, PreprocessedSession, SessionData, WifiObs
+
+FRESH_WIFI_MAX_AGE_NS = 5_000_000_000  # 5 s freshness cutoff
+TOP_K_APS = 5
+MAG_WINDOW_NS = 2_000_000_000          # 2 s before boarding
+PRS_STABLE_NS = 3_000_000_000          # 3 s stable median before/after ride
+DEFAULT_HPA_PER_FLOOR = -0.42          # ~3.5 m floor height at sea level (-0.12 hPa/m)
+
+
+def parse_floor_number(floor_str: str) -> Optional[int]:
+    """Parse floor label like 'B2', 'B1', '1', '2F', '3층' into continuous floor step index.
+
+    Convention: B2 -> -1, B1 -> 0, 1 -> 1, 2 -> 2, 3 -> 3 so adjacent floors differ by 1.
+    """
+    if not floor_str:
+        return None
+    s = floor_str.strip().upper().replace("층", "").replace("F", "")
+    m = re.fullmatch(r"B(\d+)", s)
+    if m:
+        return 1 - int(m.group(1))
+    m2 = re.fullmatch(r"-?(\d+)", s)
+    if m2:
+        val = int(s)
+        return val if val >= 1 else val + 1
+    return None
+
+
+def _slice_prs_median(prep: PreprocessedSession, t_start_ns: int, t_end_ns: int, t_dec_ns: int) -> Optional[float]:
+    t = prep.t_grid_ns
+    if len(t) == 0:
+        return None
+    mask = (t >= t_start_ns) & (t <= t_end_ns) & (prep.src_max_ns["PRS"] <= t_dec_ns) & np.isfinite(prep.prs)
+    if not np.any(mask):
+        return None
+    return float(np.median(prep.prs[mask]))
+
+
+def _extract_pre_ride_mag(prep: PreprocessedSession, t_ref_ns: int) -> Optional[Tuple[float, float]]:
+    """Extract (median, IQR) of ||B|| in [t_ref - 2 s, t_ref], strictly causal."""
+    t = prep.t_grid_ns
+    if len(t) == 0:
+        return None
+    mask = (
+        (t >= t_ref_ns - MAG_WINDOW_NS)
+        & (t <= t_ref_ns)
+        & (prep.src_max_ns["MAG"] <= t_ref_ns)
+        & np.all(np.isfinite(prep.mag), axis=1)
+    )
+    if np.sum(mask) < 5:
+        return None
+    mags = np.linalg.norm(prep.mag[mask], axis=1)
+    med = float(np.median(mags))
+    q75, q25 = np.percentile(mags, [75.0, 25.0])
+    return med, float(q75 - q25)
+
+
+def extract_fresh_wifi_top_aps(
+    wifi_obs: Sequence[WifiObs],
+    t_ref_ns: int,
+    max_age_ns: int = FRESH_WIFI_MAX_AGE_NS,
+    top_k: int = TOP_K_APS,
+) -> Dict[str, int]:
+    """Return top-K APs (ap_id -> max rssi_dbm) observed before t_ref_ns with observation age <= 5 s."""
+    best_rssi: Dict[str, int] = {}
+    for w in wifi_obs:
+        if w.t_recv_ns > t_ref_ns:
+            continue
+        age_ns = t_ref_ns - w.t_seen_ns
+        if 0 <= age_ns <= max_age_ns:
+            prev = best_rssi.get(w.ap_id)
+            if prev is None or w.rssi_dbm > prev:
+                best_rssi[w.ap_id] = w.rssi_dbm
+    if not best_rssi:
+        return {}
+    ranked = sorted(best_rssi.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+    return dict(ranked)
+
+
+def jaccard_similarity(a: Set[str], b: Set[str]) -> float:
+    if not a and not b:
+        return 0.0
+    union = a | b
+    return float(len(a & b)) / float(len(union)) if union else 0.0
+
+
+@dataclass
+class LobbyTemplate:
+    building_key: str
+    floor: str
+    lobby_id: str
+    ap_sets: List[Set[str]] = field(default_factory=list)
+    mag_meds: List[float] = field(default_factory=list)
+    mag_iqrs: List[float] = field(default_factory=list)
+
+
+@dataclass
+class LobbyReIDModel:
+    hpa_per_floor: float
+    floor_idx_to_label: Dict[int, str]
+    templates: Dict[Tuple[str, str], LobbyTemplate]  # (floor, lobby_id) -> template
+    mag_med_mean: float
+    mag_med_std: float
+    mag_iqr_mean: float
+    mag_iqr_std: float
+    min_score: float = 0.25
+    min_margin: float = 0.06
+
+
+def fit_lobby_reid_model(
+    train_sessions: Sequence[SessionData],
+    prep_by_session: Dict[str, PreprocessedSession],
+    target_building: str = "inha_60th",
+) -> Optional[LobbyReIDModel]:
+    """Build floor pressure model and registered lobby fingerprints strictly from training sessions."""
+    bldg_sessions = [s for s in train_sessions if s.building_key == target_building]
+    if not bldg_sessions:
+        bldg_sessions = list(train_sessions)
+    if not bldg_sessions:
+        return None
+
+    slopes: List[float] = []
+    floor_map: Dict[int, str] = {}
+    templates: Dict[Tuple[str, str], LobbyTemplate] = {}
+    all_meds: List[float] = []
+    all_iqrs: List[float] = []
+
+    for s in bldg_sessions:
+        prep = prep_by_session.get(s.session_id)
+        if prep is None:
+            continue
+        if s.start_floor:
+            fi = parse_floor_number(s.start_floor)
+            if fi is not None:
+                floor_map.setdefault(fi, s.start_floor)
+
+        for ev in s.events:
+            if ev.target_class not in POSITIVE_CLASSES:
+                continue
+            f_from = parse_floor_number(ev.from_floor)
+            f_to = parse_floor_number(ev.to_floor)
+            if f_from is not None:
+                floor_map.setdefault(f_from, ev.from_floor)
+            if f_to is not None:
+                floor_map.setdefault(f_to, ev.to_floor)
+
+            # Barometric hPa per floor from rides with distinct known floors
+            if f_from is not None and f_to is not None and f_from != f_to:
+                p_before = _slice_prs_median(prep, ev.t_start_ns - PRS_STABLE_NS, ev.t_start_ns, ev.t_start_ns)
+                p_after = _slice_prs_median(prep, ev.t_end_ns, ev.t_end_ns + PRS_STABLE_NS, ev.t_end_ns + PRS_STABLE_NS)
+                if p_before is not None and p_after is not None:
+                    slopes.append((p_after - p_before) / float(f_to - f_from))
+
+            # Departure lobby fingerprint
+            if ev.from_floor and ev.from_lobby:
+                key = (ev.from_floor, ev.from_lobby)
+                tmpl = templates.setdefault(
+                    key, LobbyTemplate(s.building_key, ev.from_floor, ev.from_lobby)
+                )
+                aps = extract_fresh_wifi_top_aps(s.wifi, ev.t_start_ns)
+                if aps:
+                    tmpl.ap_sets.append(set(aps.keys()))
+                mag_feat = _extract_pre_ride_mag(prep, ev.t_start_ns)
+                if mag_feat is not None:
+                    tmpl.mag_meds.append(mag_feat[0])
+                    tmpl.mag_iqrs.append(mag_feat[1])
+                    all_meds.append(mag_feat[0])
+                    all_iqrs.append(mag_feat[1])
+
+    if not templates:
+        return None
+
+    hpa_per_floor = float(np.median(slopes)) if slopes else DEFAULT_HPA_PER_FLOOR
+    if abs(hpa_per_floor) < 0.05:
+        hpa_per_floor = DEFAULT_HPA_PER_FLOOR
+
+    med_mean = float(np.mean(all_meds)) if all_meds else 45.0
+    med_std = float(np.std(all_meds)) if len(all_meds) >= 2 else 5.0
+    iqr_mean = float(np.mean(all_iqrs)) if all_iqrs else 2.0
+    iqr_std = float(np.std(all_iqrs)) if len(all_iqrs) >= 2 else 1.0
+    med_std = max(med_std, 1.0)
+    iqr_std = max(iqr_std, 0.5)
+
+    return LobbyReIDModel(
+        hpa_per_floor=hpa_per_floor,
+        floor_idx_to_label=floor_map,
+        templates=templates,
+        mag_med_mean=med_mean,
+        mag_med_std=med_std,
+        mag_iqr_mean=iqr_mean,
+        mag_iqr_std=iqr_std,
+    )
+
+
+def _predict_floor_from_delta_p(
+    model: LobbyReIDModel,
+    ref_floor_label: str,
+    p_ref: Optional[float],
+    p_target: Optional[float],
+) -> Optional[str]:
+    ref_idx = parse_floor_number(ref_floor_label)
+    if ref_idx is None or p_ref is None or p_target is None:
+        return None
+    delta_floors = int(round((p_target - p_ref) / model.hpa_per_floor))
+    pred_idx = ref_idx + delta_floors
+    if pred_idx in model.floor_idx_to_label:
+        return model.floor_idx_to_label[pred_idx]
+    # Snap to nearest registered floor if slightly outside
+    if model.floor_idx_to_label:
+        nearest = min(model.floor_idx_to_label.keys(), key=lambda k: abs(k - pred_idx))
+        return model.floor_idx_to_label[nearest]
+    return str(pred_idx)
+
+
+def _score_lobby_candidates(
+    model: LobbyReIDModel,
+    floor_label: str,
+    fresh_aps: Set[str],
+    mag_feat: Optional[Tuple[float, float]],
+    use_wifi: bool,
+) -> Tuple[Optional[str], float, float]:
+    """Return (best_lobby, best_score, margin_vs_second) among registered lobbies on `floor_label`."""
+    cands = [t for (fl, _), t in model.templates.items() if fl == floor_label]
+    if not cands:
+        # Fallback to all lobbies if floor unknown
+        cands = list(model.templates.values())
+    if not cands:
+        return None, 0.0, 0.0
+
+    scored: List[Tuple[float, str]] = []
+    for tmpl in cands:
+        # Magnetic similarity
+        if mag_feat is not None and tmpl.mag_meds:
+            t_med = float(np.median(tmpl.mag_meds))
+            t_iqr = float(np.median(tmpl.mag_iqrs))
+            dz_med = (mag_feat[0] - t_med) / model.mag_med_std
+            dz_iqr = (mag_feat[1] - t_iqr) / model.mag_iqr_std
+            d_mag = math.sqrt(dz_med * dz_med + 0.5 * dz_iqr * dz_iqr)
+            sim_mag = math.exp(-0.5 * d_mag)
+        else:
+            sim_mag = 0.2
+
+        # Fresh Wi-Fi Jaccard similarity
+        if use_wifi and fresh_aps and tmpl.ap_sets:
+            jacc = float(np.mean([jaccard_similarity(fresh_aps, ref_set) for ref_set in tmpl.ap_sets]))
+            score = 0.65 * jacc + 0.35 * sim_mag
+        else:
+            score = sim_mag
+
+        scored.append((score, tmpl.lobby_id))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_score, best_lobby = scored[0]
+    second_score = scored[1][0] if len(scored) >= 2 else 0.0
+    margin = best_score - second_score
+    return best_lobby, float(best_score), float(margin)
+
+
+def evaluate_lobby_reid(
+    model: Optional[LobbyReIDModel],
+    test_sessions: Sequence[SessionData],
+    prep_by_session: Dict[str, PreprocessedSession],
+    preds_by_session: Dict[str, List[PredictedEvent]],
+    target_building: str = "inha_60th",
+    use_wifi: bool = True,
+) -> Dict[str, Any]:
+    """Evaluate floor & lobby re-ID using detector-predicted ride events (replay mode)."""
+    if model is None:
+        return {
+            "available": False,
+            "use_wifi": use_wifi,
+            "n_true_rides": 0,
+            "arrival_floor_accuracy": None,
+            "lobby_auto_precision": None,
+            "lobby_auto_rate": None,
+            "lobby_correct_coverage": None,
+        }
+
+    bldg_sessions = [s for s in test_sessions if s.building_key == target_building]
+    if not bldg_sessions:
+        bldg_sessions = list(test_sessions)
+
+    n_true_rides = 0
+    n_true_with_arrival_gt = 0
+    n_arrival_correct = 0
+    n_true_with_lobby_gt = 0
+    n_auto_proposed_total = 0       # includes false/duplicate proposals on FP events
+    n_auto_proposed_on_true = 0     # matched true rides receiving an auto proposal
+    n_auto_correct = 0
+    n_fresh_wifi_hits = 0
+    n_abstained = 0
+    n_missed_rides = 0
+
+    for s in bldg_sessions:
+        prep = prep_by_session.get(s.session_id)
+        if prep is None:
+            continue
+        gt_rides = [e for e in s.events if e.target_class in POSITIVE_CLASSES]
+        if not gt_rides:
+            continue
+
+        # Session baseline pressure at start_floor (first 3 s)
+        t0 = int(prep.t_grid_ns[0]) if len(prep.t_grid_ns) > 0 else s.start_elapsed_ns
+        p_session_ref = _slice_prs_median(prep, t0, t0 + PRS_STABLE_NS, t0 + PRS_STABLE_NS)
+        ref_floor = s.start_floor or gt_rides[0].from_floor
+
+        preds = preds_by_session.get(s.session_id, [])
+        matches, missed, fps = match_events_1to1(s.events, preds, iou_threshold=0.5)
+
+        n_true_rides += len(gt_rides)
+        n_missed_rides += len(missed)
+        for ge in gt_rides:
+            if ge.to_floor:
+                n_true_with_arrival_gt += 1
+            if ge.from_lobby:
+                n_true_with_lobby_gt += 1
+
+        # Evaluate matched predicted events (detector-estimated timestamps)
+        for ge, pe, _ in matches:
+            p_start = _slice_prs_median(prep, pe.t_start_ns - PRS_STABLE_NS, pe.t_start_ns, pe.t_start_ns)
+            p_end = _slice_prs_median(prep, pe.t_end_ns, pe.t_end_ns + PRS_STABLE_NS, pe.t_end_ns + PRS_STABLE_NS)
+
+            pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start) or ref_floor
+            pred_to_floor = _predict_floor_from_delta_p(model, pred_from_floor, p_start, p_end)
+
+            if ge.to_floor and pred_to_floor == ge.to_floor:
+                n_arrival_correct += 1
+
+            fresh_aps = set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns).keys()) if use_wifi else set()
+            if fresh_aps:
+                n_fresh_wifi_hits += 1
+            mag_feat = _extract_pre_ride_mag(prep, pe.t_start_ns)
+
+            pred_lobby, score, margin = _score_lobby_candidates(
+                model, pred_from_floor, fresh_aps, mag_feat, use_wifi=use_wifi
+            )
+            auto_ok = (pred_lobby is not None) and (score >= model.min_score) and (margin >= model.min_margin)
+            if auto_ok:
+                n_auto_proposed_total += 1
+                if ge.from_lobby:
+                    n_auto_proposed_on_true += 1
+                    if pred_lobby == ge.from_lobby and pred_from_floor == ge.from_floor:
+                        n_auto_correct += 1
+            else:
+                n_abstained += 1
+
+        # False positive events that trigger an auto-proposal penalize precision!
+        for pe in fps:
+            p_start = _slice_prs_median(prep, pe.t_start_ns - PRS_STABLE_NS, pe.t_start_ns, pe.t_start_ns)
+            pred_from_floor = _predict_floor_from_delta_p(model, ref_floor, p_session_ref, p_start) or ref_floor
+            fresh_aps = set(extract_fresh_wifi_top_aps(s.wifi, pe.t_start_ns).keys()) if use_wifi else set()
+            mag_feat = _extract_pre_ride_mag(prep, pe.t_start_ns)
+            pred_lobby, score, margin = _score_lobby_candidates(
+                model, pred_from_floor, fresh_aps, mag_feat, use_wifi=use_wifi
+            )
+            if (pred_lobby is not None) and (score >= model.min_score) and (margin >= model.min_margin):
+                n_auto_proposed_total += 1
+
+    arr_acc = (n_arrival_correct / n_true_with_arrival_gt) if n_true_with_arrival_gt > 0 else None
+    lobby_prec = (n_auto_correct / n_auto_proposed_total) if n_auto_proposed_total > 0 else 0.0
+    lobby_auto_rate = (n_auto_proposed_on_true / n_true_with_lobby_gt) if n_true_with_lobby_gt > 0 else None
+    lobby_correct_cov = (n_auto_correct / n_true_with_lobby_gt) if n_true_with_lobby_gt > 0 else None
+
+    return {
+        "available": n_true_rides > 0,
+        "use_wifi": use_wifi,
+        "target_building": target_building,
+        "hpa_per_floor": round(model.hpa_per_floor, 4),
+        "n_registered_lobbies": len(model.templates),
+        "n_true_rides": int(n_true_rides),
+        "n_missed_rides": int(n_missed_rides),
+        "n_abstained": int(n_abstained),
+        "n_fresh_wifi_hits": int(n_fresh_wifi_hits),
+        "n_auto_proposed_total": int(n_auto_proposed_total),
+        "n_auto_correct": int(n_auto_correct),
+        "arrival_floor_accuracy": float(arr_acc) if arr_acc is not None else None,
+        "lobby_auto_precision": float(lobby_prec),
+        "lobby_auto_rate": float(lobby_auto_rate) if lobby_auto_rate is not None else None,
+        "lobby_correct_coverage": float(lobby_correct_cov) if lobby_correct_cov is not None else None,
+    }
