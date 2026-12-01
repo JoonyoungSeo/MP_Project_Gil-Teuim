@@ -2,6 +2,10 @@ package com.gilteuim.logger;
 
 import static org.junit.Assert.*;
 
+import com.gilteuim.logger.data.LobbyFingerprintEntity;
+import com.gilteuim.logger.data.RideCandidateEntity;
+import com.gilteuim.logger.detect.FacilityManager;
+import com.gilteuim.logger.detect.RideNotifier;
 import com.gilteuim.logger.detect.engine.CausalPreprocessor;
 import com.gilteuim.logger.detect.engine.EventDecoder;
 import com.gilteuim.logger.detect.engine.FeatureExtractor;
@@ -518,6 +522,169 @@ public class DetectionEngineParityTest {
                 RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS));
         assertTrue(noSensorDet.isIdleTimedOut(t0 + RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS,
                 RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS));
+    }
+
+    /** 12. 공백(>0.5s) 내부를 브릿지하지 않는 인접 차분·사다리꼴 적분 및 층 표기 정규화('3'/'3F'/'3층') 검증. */
+    @Test public void gapAwareDiffsIntegralAndCanonicalFloorKeyMatchMain() throws Exception {
+        // 2 s 격자(200 샘플) 중 중간 [50, 150) 1초 구간을 NaN 공백으로 마스킹하고 양쪽을 서로 다른 상수값으로 채움
+        int n = 200;
+        long[] tGrid = new long[n];
+        double[][] acc = new double[n][3];
+        double[][] gyr = new double[n][3];
+        double[][] mag = new double[n][3];
+        double[][] grv = new double[n][4];
+        double[] prs = new double[n];
+        double[] aZ = new double[n];
+        double[] aH = new double[n];
+        long[] zeros = new long[n];
+        for (int i = 0; i < n; i++) {
+            tGrid[i] = i * 10_000_000L;
+            if (i >= 50 && i < 150) {
+                Arrays.fill(acc[i], Double.NaN);
+                Arrays.fill(gyr[i], Double.NaN);
+                Arrays.fill(mag[i], Double.NaN);
+                Arrays.fill(grv[i], Double.NaN);
+                prs[i] = Double.NaN;
+                aZ[i] = Double.NaN;
+                aH[i] = Double.NaN;
+            } else {
+                // 공백 앞은 +1.0 m/s^2, 공백 뒤는 +3.0 m/s^2 → 공백을 건너뛰는 차분(2.0)이 포함되면 안 됨!
+                double azDyn = i < 50 ? 1.0 : 3.0;
+                acc[i][2] = CausalPreprocessor.GRAVITY_STD + azDyn;
+                grv[i][3] = 1.0;
+                prs[i] = 1013.0;
+                aZ[i] = acc[i][2];
+                aH[i] = 0.0;
+            }
+        }
+        CausalPreprocessor.GridSlice slice = new CausalPreprocessor.GridSlice(
+                tGrid, acc, gyr, mag, grv, prs, prs, aZ, aH,
+                zeros, zeros, zeros, zeros, zeros, zeros);
+        double[] f = FeatureExtractor.extractWindowFeatures(
+                slice, 0, n, tGrid[n - 1] + 10_000_000L,
+                true, false, false,
+                CausalPreprocessor.GRAVITY_STD, FeatureExtractor.DEFAULT_GAIT_FREQS_HZ);
+        // acc_mag_diff_abs_mean (index 4) & acc_vec_diff_mean (index 7): 각 구간 내부가 상수이므로 공백을 브릿지하지 않으면 정확히 0.0
+        assertEquals(0.0, f[4], 1e-12);
+        assertEquals(0.0, f[7], 1e-12);
+        // az_dyn_integral (index 21 + 6 = 27): 앞 49구간 * 0.01 * 1.0 + 뒤 49구간 * 0.01 * 3.0 = 0.49 + 1.47 = 1.96
+        assertEquals(1.96, f[27], 1e-12);
+
+        // canonicalFloorKey: '3', '3F', '3층' 동일 매칭 및 지문 그룹핑 병합(동점 margin=0 방지)
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3"));
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3F"));
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3층"));
+
+        LobbyFingerprintEntity fp1 = new LobbyFingerprintEntity();
+        fp1.facilityId = 33L; fp1.floorLabel = "3"; fp1.lobbyName = "중앙";
+        fp1.apIdsCsv = "ap_c1,ap_c2"; fp1.magMedian = 45.0; fp1.magIqr = 1.5;
+        LobbyFingerprintEntity fp2 = new LobbyFingerprintEntity();
+        fp2.facilityId = 33L; fp2.floorLabel = "3F"; fp2.lobbyName = "중앙";
+        fp2.apIdsCsv = "ap_c1,ap_c2"; fp2.magMedian = 45.2; fp2.magIqr = 1.4;
+        List<LobbyReIdEngine.LobbyTemplate> grouped = FacilityManager.buildTemplates(Arrays.asList(fp1, fp2));
+        assertEquals("동일 시설·로비의 층 표기 별칭('3', '3F')은 하나의 템플릿으로 합쳐져야 함", 1, grouped.size());
+        assertEquals(2, grouped.get(0).apSets.size());
+        assertEquals(2, grouped.get(0).magMeds.size());
+
+        LobbyReIdEngine.MatchResult m3 = LobbyReIdEngine.matchLobby(
+                "3층", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.1, 1.45,
+                grouped, true);
+        assertTrue(m3.autoMatched);
+        assertFalse(m3.isNewLobbyCandidate);
+        assertEquals(33L, m3.matchedFacilityId);
+        assertEquals("중앙", m3.lobbyName);
+        assertTrue(m3.margin >= LobbyReIdEngine.MIN_MARGIN);
+
+        // matchLobby 에 별칭 템플릿이 분리된 채 직접 전달되어도 자체 병합으로 동점(margin=0)이 나지 않아야 함
+        LobbyReIdEngine.LobbyTemplate aliasA = new LobbyReIdEngine.LobbyTemplate(33L, "3", "중앙");
+        aliasA.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
+        aliasA.magMeds.add(45.0); aliasA.magIqrs.add(1.5);
+        LobbyReIdEngine.LobbyTemplate aliasB = new LobbyReIdEngine.LobbyTemplate(33L, "3F", "중앙");
+        aliasB.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
+        aliasB.magMeds.add(45.0); aliasB.magIqrs.add(1.5);
+        LobbyReIdEngine.MatchResult mDirect = LobbyReIdEngine.matchLobby(
+                "3F", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.0, 1.5,
+                Arrays.asList(aliasA, aliasB), true);
+        assertTrue(mDirect.autoMatched);
+        assertFalse(mDirect.isNewLobbyCandidate);
+        assertTrue(mDirect.margin >= LobbyReIdEngine.MIN_MARGIN);
+    }
+
+    /** 13. 탑승 전 기압 공백 시 도착층 독립 추정 + 타 층 로비 매칭 보류 + 도착층 단독 요약 포맷 검증. */
+    @Test public void missingBoardingPressureAbstainsLobbyMatchAndFormatsArrivalOnly() throws Exception {
+        ModelSpec spec = ModelSpec.fromJson(readAssetModel());
+        RealTimeDetector det = new RealTimeDetector(spec);
+        // 3층에 동일 Wi-Fi AP 를 가진 로비 템플릿 등록 (출발층 미추정 시 이 타 층 템플릿이 오매칭되면 안 됨)
+        LobbyReIdEngine.LobbyTemplate otherFloorTmpl = new LobbyReIdEngine.LobbyTemplate(99L, "3", "3층 북쪽");
+        otherFloorTmpl.apSets.add(new HashSet<>(Arrays.asList("ap_shared_1", "ap_shared_2", "ap_shared_3")));
+        otherFloorTmpl.magMeds.add(45.0);
+        otherFloorTmpl.magIqrs.add(1.2);
+        det.setBuildingContext(-0.42, "1", Arrays.asList("B1", "1", "2", "3", "4", "5"),
+                Collections.singletonList(otherFloorTmpl));
+
+        // 0..4s: 세션 기준 기압(1013.0 hPa, 1층) 확립
+        // 4..19.5s: 기압 공백(미수신) 상태에서 10..20s 엘리베이터 상승 → pBefore 결측
+        // 19.5..30s: 기압 복구 → 하차 후 5층(1011.32 hPa = 1013.0 - 4*0.42) 안정
+        long t0 = 50_000_000_000L;
+        List<RealTimeDetector.RideCandidate> found = new ArrayList<>();
+        for (int i = 0; i <= 3000; i++) {
+            double tSec = i * 0.01;
+            long t = t0 + i * 10_000_000L;
+            if (i == 800) {
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_1", -52);
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_2", -58);
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_3", -64);
+            }
+            double ax = 0.0, ay = 0.0, az = 9.80665;
+            double gx = 0.0, gy = 0.0, gz = 0.0;
+            double prs = 1013.0;
+            double magX = 45.0;
+            if (tSec >= 10.0 && tSec < 20.0) {
+                double u = tSec - 10.0;
+                if (u < 2.0) az += 1.25 * Math.sin(Math.PI * u / 2.0);
+                else if (u > 8.0) az -= 1.25 * Math.sin(Math.PI * (u - 8.0) / 2.0);
+                prs = 1013.0 - 1.68 * (u / 10.0);
+                magX = 45.0 + 12.0 * Math.sin(0.5 * u);
+            } else {
+                ax = 0.9 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                ay = 0.6 * Math.cos(2.0 * Math.PI * 1.0 * tSec);
+                az = 9.80665 + 1.8 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gx = 0.5 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gz = 0.4 * Math.cos(2.0 * Math.PI * 2.0 * tSec);
+                prs = tSec < 10.0 ? 1013.0 : 1011.32;
+            }
+            RealTimeDetector.WindowResult r = det.onSensorSample(RealTimeDetector.SENSOR_ACC, t, t + 1_000_000L, ax, ay, az, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GYR, t, t + 1_000_000L, gx, gy, gz, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_MAG, t, t + 1_000_000L, magX, 0.0, 0.0, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GRV, t, t + 1_000_000L, 0.0, 0.0, 0.0, 1.0);
+            if (i % 10 == 0 && (tSec <= 4.0 || tSec >= 19.5)) {
+                det.onSensorSample(RealTimeDetector.SENSOR_PRS, t, t + 1_000_000L, prs, 0, 0, 0);
+            }
+            if (r != null && r.finalizedCandidate != null) found.add(r.finalizedCandidate);
+        }
+        RealTimeDetector.RideCandidate tail = det.flush();
+        if (tail != null) found.add(tail);
+
+        assertFalse("기압 공백에도 승차 후보가 감지되어야 함", found.isEmpty());
+        RealTimeDetector.RideCandidate rc = found.get(0);
+        assertEquals("", rc.fromFloor);
+        assertEquals("5", rc.toFloor);
+        assertEquals("", rc.lobbyName);
+        assertEquals(0L, rc.matchedFacilityId);
+        assertFalse(rc.isNewLobby);
+
+        // RideNotifier.formatFloorMove: 도착층 단독 표시 검증
+        RideCandidateEntity arrivalOnly = new RideCandidateEntity();
+        arrivalOnly.fromFloor = rc.fromFloor;
+        arrivalOnly.toFloor = rc.toFloor;
+        arrivalOnly.deltaFloors = rc.deltaFloors;
+        assertEquals("5층 도착", RideNotifier.formatFloorMove(arrivalOnly));
+
+        RideCandidateEntity arrivalSuffixed = new RideCandidateEntity();
+        arrivalSuffixed.fromFloor = "";
+        arrivalSuffixed.toFloor = "3F";
+        arrivalSuffixed.deltaFloors = 0;
+        assertEquals("3F 도착", RideNotifier.formatFloorMove(arrivalSuffixed));
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {

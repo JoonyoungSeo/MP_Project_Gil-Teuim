@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -99,6 +100,14 @@ public final class LobbyReIdEngine {
         return null;
     }
 
+    /** 층 표기 정규화 키('3', '3F', '3층' → "idx:3") — analysis/reid.py canonical_floor_key 와 동일. */
+    public static String canonicalFloorKey(String floorStr) {
+        if (floorStr == null || floorStr.trim().isEmpty()) return null;
+        Integer idx = parseFloorNumber(floorStr);
+        if (idx != null) return "idx:" + idx;
+        return floorStr.trim().toUpperCase(Locale.ROOT);
+    }
+
     /** 연속 층 인덱스를 등록된 층 라벨 또는 기본 표기('B1', '1', '2')로 변환. */
     public static String formatFloorNumber(int idx, Map<Integer, String> knownLabels) {
         if (knownLabels != null && knownLabels.containsKey(idx)) return knownLabels.get(idx);
@@ -188,15 +197,27 @@ public final class LobbyReIdEngine {
             return new MatchResult(null, 0L, 0.0, 0.0, false, true);
         }
 
-        // 층이 알려졌으면 해당 층 후보 우선, 층 정보가 비어 있는 템플릿이나 층 미추정 시 전체 후보 비교
-        List<LobbyTemplate> cands = new ArrayList<>();
-        if (floorLabel != null && !floorLabel.isEmpty()) {
-            for (LobbyTemplate t : templates) {
-                if (floorLabel.equals(t.floorLabel) || t.floorLabel.isEmpty()) cands.add(t);
+        // 층이 알려졌으면 해당 층 후보 우선(canonicalFloorKey 로 '3'/'3F'/'3층' 동일 취급), 층 정보가 비어 있는 템플릿이나 층 미추정 시 전체 후보 비교
+        // 동일 시설·정규화 층·로비명의 별칭 템플릿이 나뉘어 들어온 경우에도 하나로 병합해 동점(margin=0) 신규 로비 오판을 방지한다.
+        Map<String, LobbyTemplate> mergedCands = new LinkedHashMap<>();
+        String targetFKey = canonicalFloorKey(floorLabel);
+        for (LobbyTemplate t : templates) {
+            if (t == null) continue;
+            String tFKey = canonicalFloorKey(t.floorLabel);
+            if (targetFKey != null && tFKey != null && !targetFKey.equals(tFKey)) continue;
+            String effFKey = tFKey != null ? tFKey : (t.facilityId > 0 && targetFKey != null ? targetFKey : "");
+            String groupKey = t.facilityId + "|" + effFKey
+                    + "|" + t.lobbyName.trim().toLowerCase(Locale.ROOT);
+            LobbyTemplate acc = mergedCands.get(groupKey);
+            if (acc == null) {
+                acc = new LobbyTemplate(t.facilityId, t.floorLabel, t.lobbyName);
+                mergedCands.put(groupKey, acc);
             }
-        } else {
-            cands.addAll(templates);
+            acc.apSets.addAll(t.apSets);
+            acc.magMeds.addAll(t.magMeds);
+            acc.magIqrs.addAll(t.magIqrs);
         }
+        List<LobbyTemplate> cands = new ArrayList<>(mergedCands.values());
         if (cands.isEmpty()) {
             return new MatchResult(null, 0L, 0.0, 0.0, false, true);
         }

@@ -329,14 +329,19 @@ public final class RealTimeDetector {
 
         String fromFloor = "";
         String toFloor = "";
-        if (!refFloorLabel.isEmpty() && Double.isFinite(refPressureHpa) && Double.isFinite(pBefore)) {
-            String pf = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pBefore, hpaPerFloor, knownFloorLabels);
-            if (pf != null) {
-                fromFloor = pf;
-                if (Double.isFinite(pAfter)) {
-                    String pt = LobbyReIdEngine.predictFloorFromDeltaP(fromFloor, pBefore, pAfter, hpaPerFloor, knownFloorLabels);
-                    if (pt != null) toFloor = pt;
-                }
+        boolean missingDepartureWithPressureRef = false;
+        if (!refFloorLabel.isEmpty() && Double.isFinite(refPressureHpa)) {
+            if (Double.isFinite(pBefore)) {
+                String pf = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pBefore, hpaPerFloor, knownFloorLabels);
+                if (pf != null) fromFloor = pf;
+            }
+            if (fromFloor.isEmpty()) {
+                missingDepartureWithPressureRef = true;
+            }
+            if (Double.isFinite(pAfter)) {
+                // 출발·도착층을 세션 기준 기압(refPressureHpa)에서 독립 추정해 사전 공백 및 이중 반올림 오차를 방지한다(reid.py 동일).
+                String pt = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pAfter, hpaPerFloor, knownFloorLabels);
+                if (pt != null) toFloor = pt;
             }
         } else if (!refFloorLabel.isEmpty()) {
             fromFloor = refFloorLabel;
@@ -353,9 +358,15 @@ public final class RealTimeDetector {
         double magMed = snap != null ? snap.magMed : Double.NaN;
         double magIqr = snap != null ? snap.magIqr : Double.NaN;
 
-        Set<String> apSet = new HashSet<>(topAps);
-        LobbyReIdEngine.MatchResult match = LobbyReIdEngine.matchLobby(
-                fromFloor, apSet, magMed, magIqr, templates, true);
+        LobbyReIdEngine.MatchResult match;
+        if (missingDepartureWithPressureRef) {
+            // 탑승 전 기압 공백 등으로 출발층이 비어 있는 경우 타 층 로비로 오매칭되지 않도록 로비 매칭을 보류한다(reid.py 동일).
+            match = new LobbyReIdEngine.MatchResult(null, 0L, 0.0, 0.0, false, false);
+        } else {
+            Set<String> apSet = new HashSet<>(topAps);
+            match = LobbyReIdEngine.matchLobby(
+                    fromFloor, apSet, magMed, magIqr, templates, true);
+        }
 
         return new RideCandidate(
                 ev.kind, ev.tStartNs, ev.tEndNs, ev.score, ev.nWindows,
