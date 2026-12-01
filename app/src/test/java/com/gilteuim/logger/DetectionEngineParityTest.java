@@ -3,7 +3,9 @@ package com.gilteuim.logger;
 import static org.junit.Assert.*;
 
 import com.gilteuim.logger.data.LobbyFingerprintEntity;
+import com.gilteuim.logger.data.RideCandidateEntity;
 import com.gilteuim.logger.detect.FacilityManager;
+import com.gilteuim.logger.detect.RideNotifier;
 import com.gilteuim.logger.detect.engine.CausalPreprocessor;
 import com.gilteuim.logger.detect.engine.EventDecoder;
 import com.gilteuim.logger.detect.engine.FeatureExtractor;
@@ -606,6 +608,83 @@ public class DetectionEngineParityTest {
         assertTrue(mDirect.autoMatched);
         assertFalse(mDirect.isNewLobbyCandidate);
         assertTrue(mDirect.margin >= LobbyReIdEngine.MIN_MARGIN);
+    }
+
+    /** 13. 탑승 전 기압 공백 시 도착층 독립 추정 + 타 층 로비 매칭 보류 + 도착층 단독 요약 포맷 검증. */
+    @Test public void missingBoardingPressureAbstainsLobbyMatchAndFormatsArrivalOnly() throws Exception {
+        ModelSpec spec = ModelSpec.fromJson(readAssetModel());
+        RealTimeDetector det = new RealTimeDetector(spec);
+        // 3층에 동일 Wi-Fi AP 를 가진 로비 템플릿 등록 (출발층 미추정 시 이 타 층 템플릿이 오매칭되면 안 됨)
+        LobbyReIdEngine.LobbyTemplate otherFloorTmpl = new LobbyReIdEngine.LobbyTemplate(99L, "3", "3층 북쪽");
+        otherFloorTmpl.apSets.add(new HashSet<>(Arrays.asList("ap_shared_1", "ap_shared_2", "ap_shared_3")));
+        otherFloorTmpl.magMeds.add(45.0);
+        otherFloorTmpl.magIqrs.add(1.2);
+        det.setBuildingContext(-0.42, "1", Arrays.asList("B1", "1", "2", "3", "4", "5"),
+                Collections.singletonList(otherFloorTmpl));
+
+        // 0..4s: 세션 기준 기압(1013.0 hPa, 1층) 확립
+        // 4..19.5s: 기압 공백(미수신) 상태에서 10..20s 엘리베이터 상승 → pBefore 결측
+        // 19.5..30s: 기압 복구 → 하차 후 5층(1011.32 hPa = 1013.0 - 4*0.42) 안정
+        long t0 = 50_000_000_000L;
+        List<RealTimeDetector.RideCandidate> found = new ArrayList<>();
+        for (int i = 0; i <= 3000; i++) {
+            double tSec = i * 0.01;
+            long t = t0 + i * 10_000_000L;
+            if (i == 800) {
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_1", -52);
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_2", -58);
+                det.onWifiObservation(t, (t - 1_000_000_000L) / 1000L, "ap_shared_3", -64);
+            }
+            double ax = 0.0, ay = 0.0, az = 9.80665;
+            double gx = 0.0, gy = 0.0, gz = 0.0;
+            double prs = 1013.0;
+            double magX = 45.0;
+            if (tSec >= 10.0 && tSec < 20.0) {
+                double u = tSec - 10.0;
+                if (u < 2.0) az += 1.25 * Math.sin(Math.PI * u / 2.0);
+                else if (u > 8.0) az -= 1.25 * Math.sin(Math.PI * (u - 8.0) / 2.0);
+                prs = 1013.0 - 1.68 * (u / 10.0);
+                magX = 45.0 + 12.0 * Math.sin(0.5 * u);
+            } else {
+                ax = 0.9 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                ay = 0.6 * Math.cos(2.0 * Math.PI * 1.0 * tSec);
+                az = 9.80665 + 1.8 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gx = 0.5 * Math.sin(2.0 * Math.PI * 2.0 * tSec);
+                gz = 0.4 * Math.cos(2.0 * Math.PI * 2.0 * tSec);
+                prs = tSec < 10.0 ? 1013.0 : 1011.32;
+            }
+            RealTimeDetector.WindowResult r = det.onSensorSample(RealTimeDetector.SENSOR_ACC, t, t + 1_000_000L, ax, ay, az, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GYR, t, t + 1_000_000L, gx, gy, gz, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_MAG, t, t + 1_000_000L, magX, 0.0, 0.0, 0.0);
+            det.onSensorSample(RealTimeDetector.SENSOR_GRV, t, t + 1_000_000L, 0.0, 0.0, 0.0, 1.0);
+            if (i % 10 == 0 && (tSec <= 4.0 || tSec >= 19.5)) {
+                det.onSensorSample(RealTimeDetector.SENSOR_PRS, t, t + 1_000_000L, prs, 0, 0, 0);
+            }
+            if (r != null && r.finalizedCandidate != null) found.add(r.finalizedCandidate);
+        }
+        RealTimeDetector.RideCandidate tail = det.flush();
+        if (tail != null) found.add(tail);
+
+        assertFalse("기압 공백에도 승차 후보가 감지되어야 함", found.isEmpty());
+        RealTimeDetector.RideCandidate rc = found.get(0);
+        assertEquals("", rc.fromFloor);
+        assertEquals("5", rc.toFloor);
+        assertEquals("", rc.lobbyName);
+        assertEquals(0L, rc.matchedFacilityId);
+        assertFalse(rc.isNewLobby);
+
+        // RideNotifier.formatFloorMove: 도착층 단독 표시 검증
+        RideCandidateEntity arrivalOnly = new RideCandidateEntity();
+        arrivalOnly.fromFloor = rc.fromFloor;
+        arrivalOnly.toFloor = rc.toFloor;
+        arrivalOnly.deltaFloors = rc.deltaFloors;
+        assertEquals("5층 도착", RideNotifier.formatFloorMove(arrivalOnly));
+
+        RideCandidateEntity arrivalSuffixed = new RideCandidateEntity();
+        arrivalSuffixed.fromFloor = "";
+        arrivalSuffixed.toFloor = "3F";
+        arrivalSuffixed.deltaFloors = 0;
+        assertEquals("3F 도착", RideNotifier.formatFloorMove(arrivalSuffixed));
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {

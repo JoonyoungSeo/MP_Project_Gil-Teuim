@@ -163,15 +163,22 @@ public final class RideNotifier {
     }
 
     public static String formatFloorMove(RideCandidateEntity cand) {
-        boolean hasFrom = cand.fromFloor != null && !cand.fromFloor.isEmpty();
-        boolean hasTo = cand.toFloor != null && !cand.toFloor.isEmpty();
+        boolean hasFrom = cand.fromFloor != null && !cand.fromFloor.trim().isEmpty();
+        boolean hasTo = cand.toFloor != null && !cand.toFloor.trim().isEmpty();
         if (hasFrom && hasTo) {
-            return cand.fromFloor + "층 → " + cand.toFloor + "층";
+            return withFloorSuffix(cand.fromFloor) + " → " + withFloorSuffix(cand.toFloor);
         }
-        if (hasFrom) return cand.fromFloor + "층 출발";
+        if (hasFrom) return withFloorSuffix(cand.fromFloor) + " 출발";
+        if (hasTo) return withFloorSuffix(cand.toFloor) + " 도착";
         if (cand.deltaFloors != 0) {
             return (cand.deltaFloors > 0 ? "+" : "") + cand.deltaFloors + "층 이동";
         }
         return "";
+    }
+
+    private static String withFloorSuffix(String label) {
+        String s = label.trim();
+        if (s.endsWith("층") || s.endsWith("F") || s.endsWith("f")) return s;
+        return s + "층";
     }
 }
