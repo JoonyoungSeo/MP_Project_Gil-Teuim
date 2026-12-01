@@ -1,29 +1,51 @@
 # 길트임 로거 — 센서 수집·라벨링 + S25 Ultra 진단 (연구용)
 
+> ## ⚠️ 앱이 두 개다 — 현장 수집 기간에는 기존 `com.gilteuim.logger`('길트임 로거')를 계속 쓴다
+> `main` 의 `app/build.gradle` 은 **debug 빌드에만 `applicationIdSuffix ".detect"`** 를 붙인다. 그래서 `main` 에서 `assembleDebug` 한 APK 는
+> **`길트임 감지(개발)` / `com.gilteuim.logger.detect`** 로 설치되고, 폰에 이미 있는 현장 수집 앱을 덮어쓰지 않고 **나란히** 설치된다(앱 서랍에 앱 2개).
+>
+> | | 현장 수집용 (기존) | `main` 디버그 빌드 (개발용) |
+> |---|---|---|
+> | 패키지(applicationId) | `com.gilteuim.logger` | `com.gilteuim.logger.detect` |
+> | 앱 이름 | 길트임 로거 | 길트임 감지(개발) |
+> | 빌드 | PR #2 시점 빌드(접미사 없음 — PR #2 머지 커밋 `9a14d1a` 에는 `.detect` 가 없다) | `main` 에서 `assembleDebug` |
+> | 세션·ZIP·진단 저장 위치 | `/sdcard/Android/data/com.gilteuim.logger/files/{sessions,exports,diagnostics}/` | `/sdcard/Android/data/com.gilteuim.logger.detect/files/{sessions,exports,diagnostics}/` |
+> | 데이터 | Room DB·세션 파일·알림 채널이 **서로 공유되지 않음** (한쪽을 지워도 다른 쪽은 그대로) | 〃 |
+>
+> - **현장 수집에는 기존 `com.gilteuim.logger` 만 쓴다.** `main` 의 개발용 앱으로 수집하면 데이터가 두 앱에 갈라지고, 개발용 앱의 감지 세션은 `split_role=dev` 로 저장된다.
+> - `main` 의 APK 를 `adb install -r` 해도 현장 수집 앱은 **업데이트되지 않는다**(패키지가 다르다). 현장 수집 앱을 바꿔야 하면 PR #2 시점 소스에서 따로 빌드해 `com.gilteuim.logger` 로 설치해야 한다.
+> - 파일 위치는 앱마다 다르다. 예) 현장 수집 앱의 ZIP: `adb pull /sdcard/Android/data/com.gilteuim.logger/files/exports/<zip 이름>`, 개발용 앱: `…/com.gilteuim.logger.detect/files/exports/<zip 이름>`. 앱이 보여 주는 경로(ZIP 만들기 대화상자)를 그대로 쓰면 된다.
+> - 어느 앱인지 헷갈리면: `adb shell pm list packages | grep gilteuim` → `com.gilteuim.logger`(현장 수집) / `com.gilteuim.logger.detect`(개발용).
+
 ## ✅ 현장 수집 체크리스트 (첫 수집 전에 위에서부터)
 
 ### 0. 개발 테스트 데이터 삭제 — 연구 데이터와 섞이지 않게
 폰에 개발자 동작 검증용 세션 **9개**가 남아 있다(모두 집에서 만든 테스트, 연구 데이터 아님). 실제 수집 **전에** 전부 지운다.
-1. 앱 → **세션** 화면. 각 행의 둘째 줄에 `ID xxxxxxxx`(세션 ID 앞 8자리)가 표시된다. 삭제는 행을 **길게 누름** → 확인 창의 **제목(`세션 xxxxxxxx… 삭제`)·시작 시각·건물**이 아래 표와 일치하는지 읽고 확인한다. (수집 중인 세션은 삭제할 수 없다.)
+1. 앱 → **세션** 화면. 삭제는 행을 **길게 누름** → 확인 후 지운다. (수집 중인 세션은 삭제할 수 없다.)
+   - **`main` 이후 빌드**(개발용 앱 포함)는 각 행 둘째 줄에 `ID xxxxxxxx`(세션 ID 앞 8자리)가 보이고 확인 창 제목이 `세션 xxxxxxxx… 삭제` 이므로 아래 표의 **ID(앞 8자리)** 가 일치하는 행만 삭제한다(일치하지 않으면 그대로 둔다).
+   - **PR #2 시점 현장 수집 빌드(`com.gilteuim.logger`)에는 ID 표시가 없다**(PR #4 에서 추가). 시작 시각·건물 이름만으로는 같은 건물(`개발 테스트(집)`)의 다른 세션과 구분할 수 없으므로, 이 앱에서는 **행마다 ZIP ID 대조를 통과한 것만 삭제**한다:
+     1. 지우려는 행 **하나만** 체크 → **ZIP 만들기** → 대화상자(또는 `exports/`)의 파일명 `gilteuim_<8자리>_<시각>.zip` 의 **`gilteuim_` 바로 뒤 8자리**를 읽는다.
+     2. 그 8자리가 아래 표의 세션 ID 앞 8자리와 **일치하면** 그 행만 삭제한다. **일치하지 않거나 표에 없으면 삭제하지 않고 그대로 둔다**(다른 수집 데이터일 수 있다).
+     3. 삭제한 세션은 아래 표의 확인 칸에 ☑ 표시한다(앱 목록이 아니라 이 표가 진행 기록이다).
 2. 지울 세션 (앞 8자리로 구분, 건물 이름 '개발 테스트(집) — 연구 데이터 아님' 또는 'TestA'):
 
-| 세션 ID | 건물 | 종료 상태 |
-|---|---|---|
-| `64f2d5e0-2f6b-4d20-8537-286053ad2b95` | TestA | aborted |
-| `94f19707-8e7d-4159-836f-eccc820f295e` | dev_home | completed |
-| `44424704-9f0f-4744-be23-e490364b073b` | dev_home | completed |
-| `13673965-b66a-435b-821d-0903db447337` | dev_home | completed |
-| `c362c08d-145c-4ada-9ee2-472f864a091f` | dev_home | completed |
-| `20b760f2-93c4-4251-8a1b-18ae0c150f52` | dev_home | aborted (강제 종료 복구 시험) |
-| `25bd3223-5c91-42c5-a6cc-06c9f2157352` | dev_home | completed |
-| `086078c1-4f67-4bec-ab6c-318258168d35` | dev_home | aborted (강제 종료 복구 시험) |
-| `79f459e8-ad49-4aa7-b442-213d76f3babd` | dev_home | aborted (session.json 삭제 복구 시험) |
+| 세션 ID | 건물 | 종료 상태 | ZIP 대조 후 삭제 |
+|---|---|---|---|
+| `64f2d5e0-2f6b-4d20-8537-286053ad2b95` | TestA | aborted | ☐ |
+| `94f19707-8e7d-4159-836f-eccc820f295e` | dev_home | completed | ☐ |
+| `44424704-9f0f-4744-be23-e490364b073b` | dev_home | completed | ☐ |
+| `13673965-b66a-435b-821d-0903db447337` | dev_home | completed | ☐ |
+| `c362c08d-145c-4ada-9ee2-472f864a091f` | dev_home | completed | ☐ |
+| `20b760f2-93c4-4251-8a1b-18ae0c150f52` | dev_home | aborted (강제 종료 복구 시험) | ☐ |
+| `25bd3223-5c91-42c5-a6cc-06c9f2157352` | dev_home | completed | ☐ |
+| `086078c1-4f67-4bec-ab6c-318258168d35` | dev_home | aborted (강제 종료 복구 시험) | ☐ |
+| `79f459e8-ad49-4aa7-b442-213d76f3babd` | dev_home | aborted (session.json 삭제 복구 시험) | ☐ |
 
-3. **완료 기준은 '아래 표의 ID 9개가 목록에서 모두 사라짐'** 이다. 표에 없는 ID 의 세션(이미 만든 실제 수집 등)이 있으면 **그대로 둔다** — 목록이 비어 있어야 하는 것이 아니다. 헷갈리면 해당 행만 체크해 'ZIP 만들기'로 내보내 ZIP 파일명의 8자리가 표와 일치하는지 본 뒤 삭제해도 된다. 진단 결과 JSON(`diag_*.json`, 앱 외부 `files/diagnostics/`)은 개발용 측정이므로 보존해도 되지만 연구 세션과 별개다.
+3. **완료 기준은 '아래 표의 9개 세션이 모두 ☑(ZIP 대조 후 삭제 완료)'** 이다. ID 가 보이지 않는 앱(PR #2 시점 빌드)에서는 **'목록이 비었다'가 아니라 표의 ☑ 로 판단**하며, 표에 없는 세션(이미 만든 실제 수집 등)은 **ID 대조를 통과하지 못하는 한 그대로 둔다**. ID 가 보이는 빌드(`main` 이후)에서는 목록에서 표의 ID 9개가 사라졌는지로도 확인할 수 있다. 진단 결과 JSON(`diag_*.json`, 앱 전용 외부 저장소 `/sdcard/Android/data/<패키지>/files/diagnostics/`)은 개발용 측정이므로 보존해도 되지만 연구 세션과 별개다.
 4. 건물 사전의 'TestA' 는 쓰지 않는다(필요하면 홈 → '건물 등록/수정'). 개발·시험용 세션은 앞으로도 **`dev_home` / `split_role=dev`** 로만 만든다.
 
 ### 1. 설치·권한·절전 (한 번만)
-- [ ] `adb devices -l` 에 폰이 `device` 로 보임 → `adb install -r app/build/outputs/apk/debug/app-debug.apk` → `Success`.
+- [ ] `adb devices -l` 에 폰이 `device` 로 보임. **현장 수집 앱(`길트임 로거`, `com.gilteuim.logger`)은 새로 설치하지 않고 기존 것을 쓴다.** (`main` 의 개발용 APK 를 따로 시험 설치할 때만: `adb install -r app/build/outputs/apk/debug/app-debug.apk` → `Success`, 앱 서랍에 **`길트임 감지(개발)`** 이 나란히 생긴다.)
 - [ ] 위치 권한 **정확한 위치 + 대략적 위치 모두 '앱 사용 중에만 허용'**, 알림 허용, 폰 위치(GPS) 설정 ON.
 - [ ] 설정 화면 → 배터리 **'제한 없음'**(앱 정보) + 배터리 최적화 예외 → 카드의 '현재 절전 예외' 가 **예(제한 없음)**.
 - [ ] 설정 화면의 배칭 지연·WakeLock·동기음 값 확인(수집 기본값은 아래 화면 꺼짐 진단 결과로 정한다).
@@ -76,6 +98,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 1. 폰: 설정 > 개발자 옵션 > USB 디버깅 ON, USB 연결 후 허용.
 2. `~/Library/Android/sdk/platform-tools/adb devices` 에 기기가 `device` 로 보이는지 확인.
 3. `~/Library/Android/sdk/platform-tools/adb install -r app/build/outputs/apk/debug/app-debug.apk`
+   → `main` 의 debug 빌드는 **`길트임 감지(개발)` / `com.gilteuim.logger.detect`** 로 설치된다. 현장 수집 앱(`com.gilteuim.logger`)을 덮어쓰지 않으며(위 '앱이 두 개다' 참고), 현장 수집 기간에는 설치만 해 두고 수집에는 기존 앱을 쓴다.
 4. 앱 실행 → 권한 허용(위치 정밀+대략, 알림). **설정 화면**에서 배터리 '제한 없음' / 절전 예외 앱 지정.
 
 ## 화면
@@ -92,7 +115,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 1. 홈에서 건물을 등록하고 세션 시작 → 화면 잠금(주머니). 시작 약 2.5초 뒤 동기음, 종료 시 종료 동기음이 울린다.
 2. (주머니 모드) 폰 기본 녹음기나 다른 기기로 '승차/하차'를 말해 둔다 — 앱은 마이크를 열지 않는다.
 3. 앱에서 세션 종료 → 세션 목록 → 편집기에서 이벤트 경계·층·로비·방향 입력 / 음성 동기 입력(녹음상 동기음·발화 시각).
-4. 세션 목록에서 체크 → ZIP 만들기 → `adb pull` 또는 SAF 저장.
+4. 세션 목록에서 체크 → ZIP 만들기 → `adb pull`(경로는 대화상자에 표시: `/sdcard/Android/data/<패키지>/files/exports/…`) 또는 SAF 저장.
 5. PC: `python3 tools/validate_session.py gilteuim_xxxx.zip` → `결과: PASS`.
 
 ## 건물 프리셋 · split_role · 라벨 종류
@@ -112,7 +135,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 
 **0. 설치 확인**
 1. `~/Library/Android/sdk/platform-tools/adb devices -l` → `R3CY10RKJ5B … device` 가 보여야 한다(`unauthorized` 면 폰의 'USB 디버깅 허용' 팝업 승인).
-2. 설치: `adb install -r app/build/outputs/apk/debug/app-debug.apk` → `Success`. 폰 앱 서랍에 '길트임 로거'가 있는지 확인.
+2. 설치(개발용 `main` 빌드를 시험할 때): `adb install -r app/build/outputs/apk/debug/app-debug.apk` → `Success`. 폰 앱 서랍에 **'길트임 감지(개발)'**(`com.gilteuim.logger.detect`)이 생겼는지 확인한다. 현장 수집 앱은 **'길트임 로거'**(`com.gilteuim.logger`)로 별개이며 이 단계에서 바뀌지 않는다. `adb shell pm list packages | grep gilteuim` 으로 두 패키지를 구분할 수 있다.
 
 **1. 권한·절전 설정**
 1. 앱 실행 → 홈 화면에서 '세션 시작' 또는 진단 버튼을 처음 누를 때 권한 창: 위치 **정확한 위치 + 대략적 위치 모두 '앱 사용 중에만 허용'**, 알림 허용.
@@ -134,7 +157,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 4. 세션 화면 → 방금 세션 탭 → 편집기에서 이벤트 선택, 경계 ±0.1 s, 층·로비·방향 입력 후 '수정본 저장'. (주머니 모드는 '음성 동기 입력'.)
 
 **4. ZIP 내보내기와 PC 검증**
-1. 세션 화면에서 세션 체크 → 'ZIP 만들기' → 다이얼로그의 `adb pull` 명령을 PC 에서 실행(또는 '저장…').
+1. 세션 화면에서 세션 체크 → 'ZIP 만들기' → 다이얼로그의 `adb pull` 명령을 PC 에서 실행(또는 '저장…'). 경로의 패키지 이름이 **지금 쓰는 앱**(`com.gilteuim.logger` / `com.gilteuim.logger.detect`)과 같은지 확인한다.
 2. `python3 tools/validate_session.py <받은 zip>` → 센서별 Hz·공백, 이벤트 범위, Wi-Fi 관측 나이 출력과 `결과: PASS` 확인. `WARN`/`ERROR` 가 있으면 줄을 그대로 보고.
 
 **5. 수집 직후 품질·탐색 리포트 (사용자가 할 일 3줄)**
@@ -155,6 +178,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # 커밋하지 않
 - `events.csv` 는 **전체 revision 이력**(수정 시 원본 보존, revision+1 행 추가). 같은 `event_id` 중 revision 최대가 현재 값.
   삭제는 `kind=deleted` 표식 revision. **라벨 입력(버튼/음성) 시각은 분석 특징에서 제외**해야 한다.
 - 비정상 종료 세션은 다음 앱 실행 시 `aborted` 로 표시되며 완성된 행은 보존된다.
+- **저장 위치**: 앱 전용 외부 저장소(`getExternalFilesDir`) `/sdcard/Android/data/<패키지>/files/` 아래 — 세션 `sessions/<session_id>/`, ZIP `exports/`, 진단 `diagnostics/`. `<패키지>` 는 현장 수집 앱 `com.gilteuim.logger`, `main` 디버그 빌드 `com.gilteuim.logger.detect` 로 서로 다르고 두 앱의 파일·DB 는 공유되지 않는다. **앱을 삭제하면 이 폴더도 함께 지워지므로 삭제 전에 ZIP 을 PC 로 가져올 것.**
 
 ## 검증기
 ```bash
@@ -224,7 +248,7 @@ tools/validate_session.py
 ## 실시간 탑승 감지 · 확인 알림 · 시설 기록 · 지오펜스 통합
 기존 현장 수집 모드(`CollectionService`, `CollectActivity`, 파일 포맷)를 그대로 유지한 채, 아래 기능을 별도 서비스·화면·Room v3 스키마로 통합했다.
 
-- **개발 빌드 패키지 분리**: `debug` 빌드는 `applicationIdSuffix ".detect"`(앱 이름 `길트임 감지(개발)`)로 설치되어 기존 현장 수집 앱(`com.gilteuim.logger`)과 데이터·DB·알림을 공유하거나 덮어쓰지 않는다.
+- **개발 빌드 패키지 분리**: `debug` 빌드는 `applicationIdSuffix ".detect"`(앱 이름 `길트임 감지(개발)`)로 설치되어 기존 현장 수집 앱(`com.gilteuim.logger`)과 데이터·DB·알림을 공유하거나 덮어쓰지 않는다(이 README 맨 위 '앱이 두 개다' 참고).
 - **실시간 감지 엔진 (`detect/engine/`)**: `analysis/export_model.py`(schema v2)가 내보낸 `app/src/main/assets/model_export.json` 을 읽어 100 Hz 인과 전처리(>0.5 s 공백 결측), 70차원 특징(중력 정렬 + 상대 기압 + 8 s 과거 문맥), 로지스틱 회귀(및 선택적 GBM) 추론, 사건 디코딩(`decoding.py` 동치), 층·로비 재식별(`reid.py` 동치: Δ기압 층 추정 + 승차 전 15 s 신선 Wi-Fi 상위 5 AP Jaccard + 승차 전 2 s 자기장 중앙값/IQR)을 순수 Java로 실행한다. 현재 assets 에는 합성 더미 모델이 들어 있으며, 최종 확정 모델이 나오면 `model_export.json` 파일만 교체하면 된다.
 - **일치 검증 (JUnit)**: `DetectionEngineParityTest` 가 분석 파이프라인 참조 벡터(`java_reference_vectors.json`, `raw_stream_reference.json`, `decoding_reference.json`, `gbm_reference_vectors.json`)와 Java 출력이 허용 오차(특징 1e-6, 확률 1e-5) 이내로 일치함을 검증한다(실측 창당 ~1 ms, 2초 출력 주기 대비 여유).
 - **확인 알림 & 시설 기록**: 사건 1건당 알림 1개([맞아요] / [반대 수단] / [아니에요] 명시적 `FLAG_IMMUTABLE` BroadcastReceiver + `goAsync`, 본문 탭 → `RideConfirmActivity`). 미응답·알림 권한 거절 시 앱 내 `건물별 시설 기록`(`FacilitiesActivity` → `BuildingDetailActivity`)의 미확정 섹션에서 확인 가능. 확인된 탑승만 건물별 엘리베이터 N대·에스컬레이터 M대로 집계되며, 시설 이름/위치 변경·병합·삭제를 지원한다.
