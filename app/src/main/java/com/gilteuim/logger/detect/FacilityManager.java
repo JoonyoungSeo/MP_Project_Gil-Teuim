@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -91,13 +92,18 @@ public final class FacilityManager {
                 fac.lastUsedWallMs = rideWallMs;
                 fac.id = dao.insertFacility(fac);
             } else {
+                boolean wasFloorEmpty = fac.floorLabel.isEmpty();
+                boolean wasLobbyEmpty = fac.lobbyName.isEmpty();
                 fac.confirmCount++;
                 if (!clean(customFacilityName).isEmpty()) fac.name = clean(customFacilityName);
-                if (fac.floorLabel.isEmpty() && !floor.isEmpty()) fac.floorLabel = floor;
-                if (fac.lobbyName.isEmpty() && !lobby.isEmpty()) fac.lobbyName = lobby;
+                if (wasFloorEmpty && !floor.isEmpty()) fac.floorLabel = floor;
+                if (wasLobbyEmpty && !lobby.isEmpty()) fac.lobbyName = lobby;
                 fac.floorsServedCsv = mergeFloorsCsv(fac.floorsServedCsv, floor, toFl);
                 fac.lastUsedWallMs = Math.max(fac.lastUsedWallMs, rideWallMs);
                 dao.updateFacility(fac);
+                if ((wasFloorEmpty && !fac.floorLabel.isEmpty()) || (wasLobbyEmpty && !fac.lobbyName.isEmpty())) {
+                    dao.updateFingerprintLabels(fac.id, fac.floorLabel, fac.lobbyName);
+                }
             }
 
             ensureFloorAndLobby(dao, cand.buildingId, floor, toFl, lobby);
@@ -123,8 +129,8 @@ public final class FacilityManager {
                 LobbyFingerprintEntity fp = new LobbyFingerprintEntity();
                 fp.buildingId = cand.buildingId;
                 fp.facilityId = fac.id;
-                fp.floorLabel = floor;
-                fp.lobbyName = lobby;
+                fp.floorLabel = !fac.floorLabel.isEmpty() ? fac.floorLabel : floor;
+                fp.lobbyName = !fac.lobbyName.isEmpty() ? fac.lobbyName : lobby;
                 fp.apIdsCsv = clean(cand.apIdsCsv);
                 fp.magMedian = hasMag ? magMed : null;
                 fp.magIqr = hasMag ? magIqr : null;
@@ -235,13 +241,27 @@ public final class FacilityManager {
 
     /** 건물에 누적된 로비 지문과 시설을 ReID 템플릿 목록으로 변환한다. */
     public static List<LobbyReIdEngine.LobbyTemplate> loadTemplates(AppDao dao, long buildingId) {
-        List<LobbyFingerprintEntity> fps = dao.fingerprintsForBuilding(buildingId);
+        return buildTemplates(dao.fingerprintsForBuilding(buildingId));
+    }
+
+    /**
+     * 로비 지문 엔티티 목록을 ReID 템플릿으로 그룹핑한다.
+     * 동일 시설·로비에 대해 '3'/'3F'/'3층'처럼 층 표기만 다른 지문은 canonicalFloorKey 로
+     * 하나의 템플릿에 합쳐 점수 동점(margin=0)으로 신규 로비 오판되는 문제를 방지한다.
+     */
+    public static List<LobbyReIdEngine.LobbyTemplate> buildTemplates(List<LobbyFingerprintEntity> fps) {
         Map<String, LobbyReIdEngine.LobbyTemplate> byKey = new LinkedHashMap<>();
+        if (fps == null) return new ArrayList<>();
         for (LobbyFingerprintEntity fp : fps) {
-            String key = fp.facilityId + "|" + clean(fp.floorLabel) + "|" + clean(fp.lobbyName);
+            if (fp == null) continue;
+            String floor = clean(fp.floorLabel);
+            String lobby = clean(fp.lobbyName);
+            String floorKey = LobbyReIdEngine.canonicalFloorKey(floor);
+            String key = fp.facilityId + "|" + (floorKey != null ? floorKey : "")
+                    + "|" + lobby.toLowerCase(Locale.ROOT);
             LobbyReIdEngine.LobbyTemplate tmpl = byKey.get(key);
             if (tmpl == null) {
-                tmpl = new LobbyReIdEngine.LobbyTemplate(fp.facilityId, clean(fp.floorLabel), clean(fp.lobbyName));
+                tmpl = new LobbyReIdEngine.LobbyTemplate(fp.facilityId, floor, lobby);
                 byKey.put(key, tmpl);
             }
             Set<String> aps = splitCsvSet(fp.apIdsCsv);

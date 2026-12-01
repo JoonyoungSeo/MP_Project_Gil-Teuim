@@ -2,6 +2,8 @@ package com.gilteuim.logger;
 
 import static org.junit.Assert.*;
 
+import com.gilteuim.logger.data.LobbyFingerprintEntity;
+import com.gilteuim.logger.detect.FacilityManager;
 import com.gilteuim.logger.detect.engine.CausalPreprocessor;
 import com.gilteuim.logger.detect.engine.EventDecoder;
 import com.gilteuim.logger.detect.engine.FeatureExtractor;
@@ -566,18 +568,44 @@ public class DetectionEngineParityTest {
         // az_dyn_integral (index 21 + 6 = 27): 앞 49구간 * 0.01 * 1.0 + 뒤 49구간 * 0.01 * 3.0 = 0.49 + 1.47 = 1.96
         assertEquals(1.96, f[27], 1e-12);
 
-        // canonicalFloorKey: '3', '3F', '3층' 동일 매칭
+        // canonicalFloorKey: '3', '3F', '3층' 동일 매칭 및 지문 그룹핑 병합(동점 margin=0 방지)
         assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3"));
         assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3F"));
         assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3층"));
-        LobbyReIdEngine.LobbyTemplate t3 = new LobbyReIdEngine.LobbyTemplate(33L, "3층", "중앙");
-        t3.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
-        t3.magMeds.add(45.0); t3.magIqrs.add(1.5);
+
+        LobbyFingerprintEntity fp1 = new LobbyFingerprintEntity();
+        fp1.facilityId = 33L; fp1.floorLabel = "3"; fp1.lobbyName = "중앙";
+        fp1.apIdsCsv = "ap_c1,ap_c2"; fp1.magMedian = 45.0; fp1.magIqr = 1.5;
+        LobbyFingerprintEntity fp2 = new LobbyFingerprintEntity();
+        fp2.facilityId = 33L; fp2.floorLabel = "3F"; fp2.lobbyName = "중앙";
+        fp2.apIdsCsv = "ap_c1,ap_c2"; fp2.magMedian = 45.2; fp2.magIqr = 1.4;
+        List<LobbyReIdEngine.LobbyTemplate> grouped = FacilityManager.buildTemplates(Arrays.asList(fp1, fp2));
+        assertEquals("동일 시설·로비의 층 표기 별칭('3', '3F')은 하나의 템플릿으로 합쳐져야 함", 1, grouped.size());
+        assertEquals(2, grouped.get(0).apSets.size());
+        assertEquals(2, grouped.get(0).magMeds.size());
+
         LobbyReIdEngine.MatchResult m3 = LobbyReIdEngine.matchLobby(
-                "3F", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.0, 1.5,
-                Collections.singletonList(t3), true);
+                "3층", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.1, 1.45,
+                grouped, true);
         assertTrue(m3.autoMatched);
+        assertFalse(m3.isNewLobbyCandidate);
+        assertEquals(33L, m3.matchedFacilityId);
         assertEquals("중앙", m3.lobbyName);
+        assertTrue(m3.margin >= LobbyReIdEngine.MIN_MARGIN);
+
+        // matchLobby 에 별칭 템플릿이 분리된 채 직접 전달되어도 자체 병합으로 동점(margin=0)이 나지 않아야 함
+        LobbyReIdEngine.LobbyTemplate aliasA = new LobbyReIdEngine.LobbyTemplate(33L, "3", "중앙");
+        aliasA.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
+        aliasA.magMeds.add(45.0); aliasA.magIqrs.add(1.5);
+        LobbyReIdEngine.LobbyTemplate aliasB = new LobbyReIdEngine.LobbyTemplate(33L, "3F", "중앙");
+        aliasB.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
+        aliasB.magMeds.add(45.0); aliasB.magIqrs.add(1.5);
+        LobbyReIdEngine.MatchResult mDirect = LobbyReIdEngine.matchLobby(
+                "3F", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.0, 1.5,
+                Arrays.asList(aliasA, aliasB), true);
+        assertTrue(mDirect.autoMatched);
+        assertFalse(mDirect.isNewLobbyCandidate);
+        assertTrue(mDirect.margin >= LobbyReIdEngine.MIN_MARGIN);
     }
 
     private static void readVec(JSONArray arr, double[] out) throws Exception {
