@@ -50,6 +50,14 @@ class ScanBudget(unittest.TestCase):
     def test_unknown_source_is_error(self):
         self.assertTrue(run([(0, "bogus", "ok")]).errors)
 
+    def test_notification_event_source_is_accepted(self):
+        ev_hdr = ",".join(v.EVENTS_HEADER) + "\n"
+        ev_row = "e1,1000,5000,elevator,1,3,동문,,hand_view,up,notification,2000,1\n"
+        rep = v.Report("t")
+        v.check_events(ev_hdr + ev_row, {"start_elapsed_ns": 0, "end_elapsed_ns": 10000}, rep)
+        self.assertEqual(rep.errors, [])
+        self.assertEqual(rep.info["events"]["active_events"], 1)
+
 
 class Loading(unittest.TestCase):
     def _zip(self, members):

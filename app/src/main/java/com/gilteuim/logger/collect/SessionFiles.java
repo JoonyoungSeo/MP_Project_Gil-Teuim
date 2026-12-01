@@ -43,6 +43,16 @@ public final class SessionFiles {
         }
     }
 
+    /** 모든 events.csv 쓰기 경로(수집·복구·편집기·감지 종료·알림 확인)가 공유하는 직렬화 잠금. */
+    public static final Object EVENTS_LOCK = new Object();
+
+    /** 공유 잠금 안에서 최신 Room 이벤트 목록을 읽어 events.csv 를 원자적으로 교체한다. */
+    public static void writeEventsLocked(File dir, java.util.function.Supplier<List<EventEntity>> reader) throws IOException {
+        synchronized (EVENTS_LOCK) {
+            writeEvents(dir, reader.get());
+        }
+    }
+
     /** events.csv 는 Room 의 전체 revision 이력으로 재생성한다(원본 행 보존). */
     public static void writeEvents(File dir, List<EventEntity> allRevisions) throws IOException {
         File tmp = new File(dir, "events.csv.tmp");

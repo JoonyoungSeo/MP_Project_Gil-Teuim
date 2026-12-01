@@ -71,6 +71,10 @@ public final class DeviceInfo {
         return has(c, Manifest.permission.ACCESS_FINE_LOCATION);
     }
 
+    public static boolean hasBackgroundLocationPermission(Context c) {
+        return has(c, Manifest.permission.ACCESS_BACKGROUND_LOCATION);
+    }
+
     public static boolean locationEnabled(Context c) {
         LocationManager lm = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
         return lm != null && lm.isLocationEnabled();

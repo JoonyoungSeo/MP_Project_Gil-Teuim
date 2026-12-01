@@ -6,6 +6,8 @@
 
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- 지오펜스 백그라운드 자동 시작용(단계적 요청: 전경 위치 → 이유 설명 → 설정 화면 경로). -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- 위치 유도 목적이므로 neverForLocation 을 선언하지 않는다(명세 4장). 런타임 요청은 FINE 위치로 충분. -->
@@ -14,12 +16,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".App"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${appLabel}"
         android:theme="@style/Theme.GilTeuim">
 
         <activity android:name=".ui.HomeActivity" android:exported="true" android:launchMode="singleTop">
@@ -33,6 +36,10 @@
         <activity android:name=".ui.EditorActivity" />
         <activity android:name=".ui.DiagnosticsActivity" />
         <activity android:name=".ui.SettingsActivity" />
+        <activity android:name=".ui.FacilitiesActivity" />
+        <activity android:name=".ui.BuildingDetailActivity" />
+        <activity android:name=".ui.RideConfirmActivity" android:launchMode="singleTop" />
+        <activity android:name=".ui.GeofencePromptActivity" android:exported="false" />
 
         <service
             android:name=".collect.CollectionService"
@@ -42,6 +49,35 @@
             android:name=".diag.DiagnosticService"
             android:exported="false"
             android:foregroundServiceType="location" />
+        <service
+            android:name=".detect.DetectionService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+        <service
+            android:name=".detect.DetectTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_collect"
+            android:label="@string/tile_detect_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".detect.RideConfirmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".geofence.GeofenceBroadcastReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".geofence.GeofenceBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

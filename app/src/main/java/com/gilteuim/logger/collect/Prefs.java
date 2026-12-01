@@ -21,6 +21,9 @@ public final class Prefs {
     public static final String K_BUCKET = "scan_bucket";
     public static final String K_LAST_BUILDING = "last_building";
     public static final String K_LAST_CARRY = "last_carry";
+    public static final String K_DETECT_SAVE_RAW = "detect_save_raw";
+    public static final String K_GEOFENCE_SIG = "geofence_sig";
+    public static final String K_DIRTY_EVENT_SESSIONS = "dirty_event_sessions";
 
     public static SharedPreferences sp(Context c) {
         return c.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
@@ -29,6 +32,8 @@ public final class Prefs {
     public static long latencyUs(Context c) { return sp(c).getLong(K_LATENCY_US, 0L); }
     public static boolean wakeLock(Context c) { return sp(c).getBoolean(K_WAKELOCK, true); }
     public static boolean beep(Context c) { return sp(c).getBoolean(K_BEEP, true); }
+    /** 감지 모드 원자료 보존(기본 켬). */
+    public static boolean detectSaveRaw(Context c) { return sp(c).getBoolean(K_DETECT_SAVE_RAW, true); }
 
     /** 설치별 고정 비밀키 → BSSID HMAC. 키는 앱 내부에만 있고 내보내지 않는다. */
     public static synchronized ApIdHasher hasher(Context c) {

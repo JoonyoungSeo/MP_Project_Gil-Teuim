@@ -66,6 +66,8 @@ public class DiagnosticsActivity extends BaseActivity {
             if (DiagState.running) {
                 long el = (SystemClock.elapsedRealtimeNanos() - DiagState.startElapsedNs) / 1_000_000_000L;
                 status.setText(String.format(Locale.US, "실행 중: %s  %d / %d s", DiagState.mode, el, DiagState.plannedSec));
+            } else if (AppState.detecting) {
+                status.setText("실시간 감지 실행 중 — 진단을 실행하려면 먼저 감지를 중지하세요.");
             } else {
                 status.setText("대기 · " + DiagState.message);
             }
@@ -110,6 +112,7 @@ public class DiagnosticsActivity extends BaseActivity {
     private void run(String mode) {
         if (DiagState.running) { Toast.makeText(this, "이미 실행 중", Toast.LENGTH_SHORT).show(); return; }
         if (AppState.collecting) { Toast.makeText(this, "수집 세션 중에는 진단을 실행할 수 없습니다.", Toast.LENGTH_SHORT).show(); return; }
+        if (AppState.detecting) { Toast.makeText(this, "실시간 감지 중에는 진단을 실행할 수 없습니다. 먼저 감지를 중지하세요.", Toast.LENGTH_LONG).show(); return; }
         List<String> need = new ArrayList<>();
         for (String p : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.POST_NOTIFICATIONS})
             if (!DeviceInfo.has(this, p)) need.add(p);

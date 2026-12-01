@@ -114,7 +114,13 @@ public class SessionsActivity extends BaseActivity {
     private void makeZip() {
         if (busy) return;
         List<File> dirs = new ArrayList<>();
-        for (SessionEntity s : items) if (checked.contains(s.sessionId) && !isRecording(s)) dirs.add(new File(s.folderPath));
+        List<String> selectedIds = new ArrayList<>();
+        for (SessionEntity s : items) {
+            if (checked.contains(s.sessionId) && !isRecording(s)) {
+                dirs.add(new File(s.folderPath));
+                selectedIds.add(s.sessionId);
+            }
+        }
         if (dirs.isEmpty()) { Snackbar.make(list, R.string.select_sessions, Snackbar.LENGTH_SHORT).show(); return; }
         File exp = getExternalFilesDir("exports");
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -125,6 +131,12 @@ public class SessionsActivity extends BaseActivity {
         io.execute(() -> {
             String err = null;
             try {
+                // Room 에 확정된 늦은 알림 확인·편집 이벤트를 빠짐없이 포함하기 위해 내보내기 직전 events.csv 를 직렬 재생성한다.
+                for (String sid : selectedIds) {
+                    if (!com.gilteuim.logger.detect.FacilityManager.writeSessionEventsLocked(this, sid)) {
+                        throw new java.io.IOException("events.csv 동기화 실패: " + sid);
+                    }
+                }
                 ZipExporter.zip(dirs.toArray(new File[0]), out);
             } catch (Exception e) {
                 err = String.valueOf(e.getMessage());
