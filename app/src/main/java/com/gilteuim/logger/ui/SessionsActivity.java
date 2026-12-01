@@ -206,7 +206,10 @@ public class SessionsActivity extends BaseActivity {
 
     private void confirmDelete(SessionEntity s) {
         if (isRecording(s)) { blocked(); return; }
-        new AlertDialog.Builder(this).setMessage(R.string.delete_session_q)
+        String when = TimeConv.kst(s.startWallMs).substring(0, 19).replace('T', ' ');
+        new AlertDialog.Builder(this).setTitle(getString(R.string.delete_session_title, s.sessionId.substring(0, 8)))
+                .setMessage(getString(R.string.delete_session_detail, when, String.valueOf(s.buildingName), s.status)
+                        + "\n\n" + getString(R.string.delete_session_q))
                 .setPositiveButton(R.string.delete, (d, w) -> {
                     deleteRec(new File(s.folderPath));
                     dao.deleteEvents(s.sessionId);
@@ -230,7 +233,7 @@ public class SessionsActivity extends BaseActivity {
             SessionEntity s = items.get(pos);
             long dur = s.endElapsedNs > 0 ? (s.endElapsedNs - s.startElapsedNs) / 1_000_000_000L : 0;
             h.title.setText(TimeConv.kst(s.startWallMs).substring(0, 19).replace('T', ' ') + " · " + s.buildingName);
-            h.sub.setText(s.status + " · " + dur / 60 + "분 " + dur % 60 + "초 · " + s.carry + "\n센서 "
+            h.sub.setText("ID " + s.sessionId.substring(0, 8) + " · " + s.status + " · " + dur / 60 + "분 " + dur % 60 + "초 · " + s.carry + "\n센서 "
                     + (s.accRows + s.gyrRows + s.magRows + s.grvRows + s.prsRows) + "행 · Wi-Fi " + s.wifiRows
                     + "행 · 공백>0.5s " + s.gapOver500msCount + " · 최대 공백 " + s.maxGapMs + "ms");
             boolean rec = isRecording(s);
