@@ -1,7 +1,33 @@
+# Android / Gradle
 local.properties
 .gradle/
 build/
 *.iml
-.idea/
+
+# Python / virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+
+# OS / IDE
 .DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Data, exports, and generated reports (never commit raw data or run outputs)
 captures/
+data/
+raw_data/
+outputs/
+reports/
+out/
+analysis_out/
+*.zip
