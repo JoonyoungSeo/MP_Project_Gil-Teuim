@@ -329,14 +329,15 @@ public final class RealTimeDetector {
 
         String fromFloor = "";
         String toFloor = "";
-        if (!refFloorLabel.isEmpty() && Double.isFinite(refPressureHpa) && Double.isFinite(pBefore)) {
-            String pf = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pBefore, hpaPerFloor, knownFloorLabels);
-            if (pf != null) {
-                fromFloor = pf;
-                if (Double.isFinite(pAfter)) {
-                    String pt = LobbyReIdEngine.predictFloorFromDeltaP(fromFloor, pBefore, pAfter, hpaPerFloor, knownFloorLabels);
-                    if (pt != null) toFloor = pt;
-                }
+        if (!refFloorLabel.isEmpty() && Double.isFinite(refPressureHpa)) {
+            if (Double.isFinite(pBefore)) {
+                String pf = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pBefore, hpaPerFloor, knownFloorLabels);
+                if (pf != null) fromFloor = pf;
+            }
+            if (Double.isFinite(pAfter)) {
+                // 출발·도착층을 세션 기준 기압(refPressureHpa)에서 독립 추정해 사전 공백 및 이중 반올림 오차를 방지한다(reid.py 동일).
+                String pt = LobbyReIdEngine.predictFloorFromDeltaP(refFloorLabel, refPressureHpa, pAfter, hpaPerFloor, knownFloorLabels);
+                if (pt != null) toFloor = pt;
             }
         } else if (!refFloorLabel.isEmpty()) {
             fromFloor = refFloorLabel;

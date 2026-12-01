@@ -12,6 +12,8 @@ public final class FeatureExtractor {
     private FeatureExtractor() {}
 
     public static final double[] DEFAULT_GAIT_FREQS_HZ = {1.0, 1.5, 2.0, 2.5, 3.0};
+    /** 100 Hz 격자 간격은 0.01 s; 이보다 큰 dt 는 결측 공백이므로 차분·적분에서 브릿지하지 않는다. */
+    public static final double ADJACENT_GRID_MAX_DT_S = 0.015;
 
     public static List<String> featureNamesForConfig(boolean useGravity, boolean usePressure, boolean useContext8s) {
         List<String> names = new ArrayList<>(70);
@@ -125,16 +127,16 @@ public final class FeatureExtractor {
         // ---- Base 9-axis 2 s ----
         Slice3 acc2 = sliceCausal3(prep.tGridNs, prep.acc, prep.srcAcc, start2s, endIdx, tDecNs);
         double[] accMag = norms3(acc2.v);
-        double[] accDiff = safeDiffStats(accMag);
-        double accVecDiff = vecDiffMean3(acc2.v);
+        double[] accDiff = safeDiffStats(acc2.tSec, accMag);
+        double accVecDiff = vecDiffMean3(acc2.tSec, acc2.v);
 
         Slice3 gyr2 = sliceCausal3(prep.tGridNs, prep.gyr, prep.srcGyr, start2s, endIdx, tDecNs);
         double[] gyrMag = norms3(gyr2.v);
-        double[] gyrDiff = safeDiffStats(gyrMag);
+        double[] gyrDiff = safeDiffStats(gyr2.tSec, gyrMag);
 
         Slice3 mag2 = sliceCausal3(prep.tGridNs, prep.mag, prep.srcMag, start2s, endIdx, tDecNs);
         double[] magMag = norms3(mag2.v);
-        double[] magDiff = safeDiffStats(magMag);
+        double[] magDiff = safeDiffStats(mag2.tSec, magMag);
         double magDelta = magMag.length >= 2 ? (magMag[magMag.length - 1] - magMag[0]) : Double.NaN;
 
         feats.add(safeMean(accMag));
@@ -167,8 +169,7 @@ public final class FeatureExtractor {
             double azMean = safeMean(azDyn);
             double azStd = safeStd(azDyn);
             double ahMean = safeMean(ah2.v);
-            double durS = az2.tSec.length >= 2 ? (az2.tSec[az2.tSec.length - 1] - az2.tSec[0]) : 0.0;
-            double azInt = (Double.isFinite(azMean) && durS > 0.0) ? (azMean * durS) : Double.NaN;
+            double azInt = safeTrapezoidalIntegral(az2.tSec, azDyn);
             double ratio = (Double.isFinite(azStd) && Double.isFinite(ahMean))
                     ? (azStd / (ahMean + 0.25)) : Double.NaN;
 
@@ -425,16 +426,32 @@ public final class FeatureExtractor {
         return out;
     }
 
-    private static double vecDiffMean3(double[][] v) {
+    private static double vecDiffMean3(double[] tSec, double[][] v) {
         if (v.length < 2) return Double.NaN;
         double sum = 0.0;
+        int count = 0;
         for (int i = 1; i < v.length; i++) {
+            if ((tSec[i] - tSec[i - 1]) > ADJACENT_GRID_MAX_DT_S) continue;
             double dx = v[i][0] - v[i - 1][0];
             double dy = v[i][1] - v[i - 1][1];
             double dz = v[i][2] - v[i - 1][2];
             sum += Math.sqrt(dx * dx + dy * dy + dz * dz);
+            count++;
         }
-        return sum / (v.length - 1);
+        return count > 0 ? (sum / count) : Double.NaN;
+    }
+
+    static double safeTrapezoidalIntegral(double[] tSec, double[] x) {
+        if (x.length < 2) return Double.NaN;
+        double sum = 0.0;
+        int count = 0;
+        for (int i = 1; i < x.length; i++) {
+            double dt = tSec[i] - tSec[i - 1];
+            if (dt > ADJACENT_GRID_MAX_DT_S) continue;
+            sum += 0.5 * (x[i - 1] + x[i]) * dt;
+            count++;
+        }
+        return count > 0 ? sum : Double.NaN;
     }
 
     private static double[] subtract(double[] x, double c) {
@@ -508,16 +525,21 @@ public final class FeatureExtractor {
         return safeMax(x) - safeMin(x);
     }
 
-    private static double[] safeDiffStats(double[] x) {
+    private static double[] safeDiffStats(double[] tSec, double[] x) {
         if (x.length < 2) return new double[]{Double.NaN, Double.NaN};
-        int m = x.length - 1;
-        double[] d = new double[m];
+        int maxM = x.length - 1;
+        double[] d = new double[maxM];
         double absSum = 0.0;
-        for (int i = 0; i < m; i++) {
-            d[i] = x[i + 1] - x[i];
-            absSum += Math.abs(d[i]);
+        int count = 0;
+        for (int i = 0; i < maxM; i++) {
+            if ((tSec[i + 1] - tSec[i]) > ADJACENT_GRID_MAX_DT_S) continue;
+            double diff = x[i + 1] - x[i];
+            d[count++] = diff;
+            absSum += Math.abs(diff);
         }
-        return new double[]{absSum / m, safeStd(d)};
+        if (count == 0) return new double[]{Double.NaN, Double.NaN};
+        double[] adj = Arrays.copyOf(d, count);
+        return new double[]{absSum / count, safeStd(adj)};
     }
 
     private static double gaitBandEnergy(double[] tSec, double[] x, double[] freqs) {

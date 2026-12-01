@@ -520,6 +520,66 @@ public class DetectionEngineParityTest {
                 RealTimeDetector.DEFAULT_IDLE_TIMEOUT_NS));
     }
 
+    /** 12. 공백(>0.5s) 내부를 브릿지하지 않는 인접 차분·사다리꼴 적분 및 층 표기 정규화('3'/'3F'/'3층') 검증. */
+    @Test public void gapAwareDiffsIntegralAndCanonicalFloorKeyMatchMain() throws Exception {
+        // 2 s 격자(200 샘플) 중 중간 [50, 150) 1초 구간을 NaN 공백으로 마스킹하고 양쪽을 서로 다른 상수값으로 채움
+        int n = 200;
+        long[] tGrid = new long[n];
+        double[][] acc = new double[n][3];
+        double[][] gyr = new double[n][3];
+        double[][] mag = new double[n][3];
+        double[][] grv = new double[n][4];
+        double[] prs = new double[n];
+        double[] aZ = new double[n];
+        double[] aH = new double[n];
+        long[] zeros = new long[n];
+        for (int i = 0; i < n; i++) {
+            tGrid[i] = i * 10_000_000L;
+            if (i >= 50 && i < 150) {
+                Arrays.fill(acc[i], Double.NaN);
+                Arrays.fill(gyr[i], Double.NaN);
+                Arrays.fill(mag[i], Double.NaN);
+                Arrays.fill(grv[i], Double.NaN);
+                prs[i] = Double.NaN;
+                aZ[i] = Double.NaN;
+                aH[i] = Double.NaN;
+            } else {
+                // 공백 앞은 +1.0 m/s^2, 공백 뒤는 +3.0 m/s^2 → 공백을 건너뛰는 차분(2.0)이 포함되면 안 됨!
+                double azDyn = i < 50 ? 1.0 : 3.0;
+                acc[i][2] = CausalPreprocessor.GRAVITY_STD + azDyn;
+                grv[i][3] = 1.0;
+                prs[i] = 1013.0;
+                aZ[i] = acc[i][2];
+                aH[i] = 0.0;
+            }
+        }
+        CausalPreprocessor.GridSlice slice = new CausalPreprocessor.GridSlice(
+                tGrid, acc, gyr, mag, grv, prs, prs, aZ, aH,
+                zeros, zeros, zeros, zeros, zeros, zeros);
+        double[] f = FeatureExtractor.extractWindowFeatures(
+                slice, 0, n, tGrid[n - 1] + 10_000_000L,
+                true, false, false,
+                CausalPreprocessor.GRAVITY_STD, FeatureExtractor.DEFAULT_GAIT_FREQS_HZ);
+        // acc_mag_diff_abs_mean (index 4) & acc_vec_diff_mean (index 7): 각 구간 내부가 상수이므로 공백을 브릿지하지 않으면 정확히 0.0
+        assertEquals(0.0, f[4], 1e-12);
+        assertEquals(0.0, f[7], 1e-12);
+        // az_dyn_integral (index 21 + 6 = 27): 앞 49구간 * 0.01 * 1.0 + 뒤 49구간 * 0.01 * 3.0 = 0.49 + 1.47 = 1.96
+        assertEquals(1.96, f[27], 1e-12);
+
+        // canonicalFloorKey: '3', '3F', '3층' 동일 매칭
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3"));
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3F"));
+        assertEquals("idx:3", LobbyReIdEngine.canonicalFloorKey("3층"));
+        LobbyReIdEngine.LobbyTemplate t3 = new LobbyReIdEngine.LobbyTemplate(33L, "3층", "중앙");
+        t3.apSets.add(new HashSet<>(Arrays.asList("ap_c1", "ap_c2")));
+        t3.magMeds.add(45.0); t3.magIqrs.add(1.5);
+        LobbyReIdEngine.MatchResult m3 = LobbyReIdEngine.matchLobby(
+                "3F", new HashSet<>(Arrays.asList("ap_c1", "ap_c2")), 45.0, 1.5,
+                Collections.singletonList(t3), true);
+        assertTrue(m3.autoMatched);
+        assertEquals("중앙", m3.lobbyName);
+    }
+
     private static void readVec(JSONArray arr, double[] out) throws Exception {
         for (int c = 0; c < out.length; c++) {
             out[c] = arr.isNull(c) ? Double.NaN : arr.getDouble(c);

@@ -182,9 +182,9 @@ public final class FacilityManager {
                                                String floor, String lobby) {
         if (f == null || f.buildingId != buildingId || !eqIgnoreCase(f.kind, kind)) return false;
         if (!eqIgnoreCase(f.lobbyName, lobby)) return false;
-        String cf = clean(floor);
-        String ff = clean(f.floorLabel);
-        return cf.isEmpty() || ff.isEmpty() || eqIgnoreCase(ff, cf);
+        String cfKey = LobbyReIdEngine.canonicalFloorKey(floor);
+        String ffKey = LobbyReIdEngine.canonicalFloorKey(f.floorLabel);
+        return cfKey == null || ffKey == null || cfKey.equals(ffKey);
     }
 
     /** 시설 이름·층·로비 변경(단일 Room 트랜잭션). */

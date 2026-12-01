@@ -99,6 +99,14 @@ public final class LobbyReIdEngine {
         return null;
     }
 
+    /** 층 표기 정규화 키('3', '3F', '3층' → "idx:3") — analysis/reid.py canonical_floor_key 와 동일. */
+    public static String canonicalFloorKey(String floorStr) {
+        if (floorStr == null || floorStr.trim().isEmpty()) return null;
+        Integer idx = parseFloorNumber(floorStr);
+        if (idx != null) return "idx:" + idx;
+        return floorStr.trim().toUpperCase(Locale.ROOT);
+    }
+
     /** 연속 층 인덱스를 등록된 층 라벨 또는 기본 표기('B1', '1', '2')로 변환. */
     public static String formatFloorNumber(int idx, Map<Integer, String> knownLabels) {
         if (knownLabels != null && knownLabels.containsKey(idx)) return knownLabels.get(idx);
@@ -188,11 +196,13 @@ public final class LobbyReIdEngine {
             return new MatchResult(null, 0L, 0.0, 0.0, false, true);
         }
 
-        // 층이 알려졌으면 해당 층 후보 우선, 층 정보가 비어 있는 템플릿이나 층 미추정 시 전체 후보 비교
+        // 층이 알려졌으면 해당 층 후보 우선(canonicalFloorKey 로 '3'/'3F'/'3층' 동일 취급), 층 정보가 비어 있는 템플릿이나 층 미추정 시 전체 후보 비교
         List<LobbyTemplate> cands = new ArrayList<>();
-        if (floorLabel != null && !floorLabel.isEmpty()) {
+        String targetFKey = canonicalFloorKey(floorLabel);
+        if (targetFKey != null) {
             for (LobbyTemplate t : templates) {
-                if (floorLabel.equals(t.floorLabel) || t.floorLabel.isEmpty()) cands.add(t);
+                String tFKey = canonicalFloorKey(t.floorLabel);
+                if (tFKey == null || targetFKey.equals(tFKey)) cands.add(t);
             }
         } else {
             cands.addAll(templates);
