@@ -82,6 +82,15 @@ public class SampleSessionTest {
         EventEntity mw = w.copy();
         mw.eventId = "evt-3"; mw.kind = "moving_walk"; mw.tStartNs = start + 50_000_000_000L; mw.tEndNs = start + 55_000_000_000L;
         evs.add(mw);
+        // 되돌리기: 끝난 이벤트를 취소(원본 rev1 보존 + rev2 deleted), 열려 있던 이벤트를 취소(rev1 t_end 없음 → rev2 deleted 가 끝을 채움)
+        EventEntity u1 = w.copy();
+        u1.eventId = "evt-4"; u1.kind = "elevator"; u1.tStartNs = start + 56_000_000_000L; u1.tEndNs = start + 57_000_000_000L;
+        evs.add(u1);
+        evs.add(u1.tombstone(start + 58_000_000_000L));
+        EventEntity u2 = w.copy();
+        u2.eventId = "evt-5"; u2.kind = "stairs"; u2.tStartNs = start + 58_500_000_000L; u2.tEndNs = -1;
+        evs.add(u2);
+        evs.add(u2.tombstone(start + 59_000_000_000L));
         SessionFiles.writeEvents(dir, evs);
 
         JSONObject m = new JSONObject();

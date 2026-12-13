@@ -7,9 +7,10 @@ public final class SplitRole {
     public static final String[] ALL = {"train", "val", "test_internal", "test_external", "dev"};
     public static final String TRAIN = "train", VAL = "val", TEST_INTERNAL = "test_internal", TEST_EXTERNAL = "test_external", DEV = "dev";
 
-    /** A1(60주년기념관)·A2(인하대역)=train, B(간석역)=test_external, 그 외=train. */
+    /** 2026-12-13 경로: 부평·동암=train, 백운=val, 간석=test_external(고정), dev_home=dev, 그 외=train. */
     public static String defaultFor(String buildingCode) {
         if ("ganseok_stn".equals(buildingCode)) return TEST_EXTERNAL;
+        if ("baegun_stn".equals(buildingCode)) return VAL;
         if ("dev_home".equals(buildingCode)) return DEV; // 개발자 테스트(집): 연구 데이터 아님
         return TRAIN;
     }

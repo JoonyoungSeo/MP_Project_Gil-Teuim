@@ -29,6 +29,23 @@ public final class Prefs {
         return c.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
+    // ---- 역별 '시설 없음'(목표에서 제외) 표시: SharedPreferences 에만 저장(Room 스키마·세션 파일과 무관) ----
+    private static String naKey(String code, String kind) { return "na_" + code + "_" + kind; }
+
+    public static boolean isNa(Context c, String stationCode, String kind) {
+        return sp(c).getBoolean(naKey(stationCode, kind), false);
+    }
+
+    public static void setNa(Context c, String stationCode, String kind, boolean na) {
+        sp(c).edit().putBoolean(naKey(stationCode, kind), na).apply();
+    }
+
+    public static java.util.Set<String> naKinds(Context c, String stationCode) {
+        java.util.Set<String> s = new java.util.HashSet<>();
+        for (String k : com.gilteuim.logger.core.RoutePlan.KINDS) if (isNa(c, stationCode, k)) s.add(k);
+        return s;
+    }
+
     public static long latencyUs(Context c) { return sp(c).getLong(K_LATENCY_US, 0L); }
     public static boolean wakeLock(Context c) { return sp(c).getBoolean(K_WAKELOCK, true); }
     public static boolean beep(Context c) { return sp(c).getBoolean(K_BEEP, true); }

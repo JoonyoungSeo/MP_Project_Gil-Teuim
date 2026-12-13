@@ -23,6 +23,15 @@ public final class AppState {
     public static volatile int scanCount = 0;
     public static volatile int openEventCount = 0;
     public static volatile String openEventKind = null;
+    /** 열린 이벤트의 시작 elapsed ns(수집 화면의 '진행 중' 시간 표시용). */
+    public static volatile long openEventStartNs = 0;
+    /** 마킹/되돌리기가 일어날 때마다 증가 — 화면이 진행률을 다시 계산할 신호. */
+    public static volatile int marksVersion = 0;
+    /** 되돌릴 수 있는 직전 마킹의 종류(없으면 null). */
+    public static volatile String undoKind = null;
+    /** 진행 중 세션의 건물 코드·휴대 방식(수집 화면의 진행률·추천용). */
+    public static volatile String sessionBuildingCode = null;
+    public static volatile String sessionCarry = null;
     public static volatile long gapCount = 0;
     public static volatile boolean reduced = false;
     /** 종료가 수락되어 마무리 중(마킹·로비 도착 버튼 비활성화용). */
