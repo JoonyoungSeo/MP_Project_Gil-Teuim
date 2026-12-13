@@ -11,6 +11,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class MapStateTest {
     private final BuildingEntity building = new BuildingEntity();
@@ -108,8 +109,8 @@ public class MapStateTest {
         building.geofenceEnabled = false;
         assertTrue(place.approximate()); // Rows saved by the previous editor.
         MapRepository.applyEdit(building, building.name, place.position(), 280, false);
-        assertNull(building.latitude);
-        assertNull(building.longitude);
+        assertEquals(preset.lat(), building.latitude, 0);
+        assertEquals(preset.lon(), building.longitude, 0);
         MapRepository.applyEdit(building, building.name, place.position(), null, true);
         assertEquals(WAITING, place.status(-1, true));
         assertTrue(place.approximate());
@@ -117,6 +118,32 @@ public class MapStateTest {
         assertEquals(preset, place.position());
         assertTrue(place.approximate());
         assertEquals(WAITING, place.status(-1, true));
+    }
+
+    @Test public void disablingMonitoringKeepsCoordinatesAvailableToFacilities() {
+        building.code = "bupyeong_stn";
+        building.latitude = building.longitude = null;
+        BuildingMap.Position preset = place.position();
+        MapRepository.applyEdit(building, building.name, preset, null, true);
+        assertEquals(WAITING, place.status(-1, true));
+        MapRepository.applyEdit(building, building.name, place.position(), null, false);
+        assertEquals(OFF, place.status(-1, true));
+        assertEquals(preset.lat(), building.latitude, 0);
+        assertEquals(preset.lon(), building.longitude, 0);
+        assertTrue(place.approximate());
+    }
+
+    @Test public void facilitiesSixDecimalRoundTripKeepsStationCredit() {
+        for (String code : MapState.STATIONS.keySet()) {
+            building.code = code;
+            BuildingMap.Position preset = MapState.STATIONS.get(code);
+            building.latitude = Double.parseDouble(String.format(Locale.US, "%.6f", preset.lat()));
+            building.longitude = Double.parseDouble(String.format(Locale.US, "%.6f", preset.lon()));
+            assertTrue(place.approximate());
+            assertEquals(WAITING, place.status(-1, true));
+            building.longitude += 0.0000001;
+            assertFalse(place.approximate());
+        }
     }
 
     @Test public void movingStationPersistsNewPositionAndClearsPresetCredit() {

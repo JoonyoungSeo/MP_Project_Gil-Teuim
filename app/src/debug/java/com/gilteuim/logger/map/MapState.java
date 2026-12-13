@@ -10,6 +10,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** UI-only projection. Never mutate Room entities while previewing a radius. */
 final class MapState {
@@ -40,8 +42,17 @@ final class MapState {
             "baegun_stn", new BuildingMap.Position(37.4834750, 126.7075117),
             "ganseok_stn", new BuildingMap.Position(37.4647781, 126.6933881));
 
+    // BuildingDialog writes both fields back at six decimals even for a floor-only edit.
+    private static final Set<BuildingMap.Position> DIALOG_STATIONS = STATIONS.values().stream()
+            .map(p -> new BuildingMap.Position(dialogCoordinate(p.lat()), dialogCoordinate(p.lon())))
+            .collect(Collectors.toSet());
+
+    private static double dialogCoordinate(double value) {
+        return Double.parseDouble(String.format(Locale.US, "%.6f", value));
+    }
+
     static boolean isStationPosition(BuildingMap.Position position) {
-        return position != null && STATIONS.containsValue(position);
+        return position != null && (STATIONS.containsValue(position) || DIALOG_STATIONS.contains(position));
     }
 
     static final class Place {

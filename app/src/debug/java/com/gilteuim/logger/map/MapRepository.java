@@ -64,8 +64,9 @@ final class MapRepository {
 
     static void applyEdit(BuildingEntity b, String name, BuildingMap.Position position,
                           Integer radius, boolean enabled) {
-        // A geofence needs persisted coordinates. Otherwise leave an unchanged preset implicit.
-        boolean useDefault = !enabled && b.code != null && position.equals(MapState.STATIONS.get(b.code));
+        // Leave an implicit preset alone, but keep saved coordinates for re-enabling in Facilities.
+        boolean useDefault = !enabled && b.latitude == null && b.longitude == null
+                && b.code != null && position.equals(MapState.STATIONS.get(b.code));
         b.name = name.trim();
         b.latitude = useDefault ? null : position.lat();
         b.longitude = useDefault ? null : position.lon();
