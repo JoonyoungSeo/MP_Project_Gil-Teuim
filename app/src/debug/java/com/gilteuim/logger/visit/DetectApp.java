@@ -1,8 +1,14 @@
 package com.gilteuim.logger.visit;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.location.LocationManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+
+import androidx.core.content.ContextCompat;
 
 import com.gilteuim.logger.App;
 import com.gilteuim.logger.collect.AppState;
@@ -37,13 +43,23 @@ public final class DetectApp extends App implements VisitTracker {
             store.close(id);
             complete(id);
         }
-        reconcileMonitoring();
+        if (GeofenceManager.canMonitor(this)) reconcileMonitoring();
+        else GeofenceManager.monitoringLost(this);
+        ContextCompat.registerReceiver(this, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (GeofenceManager.canMonitor(DetectApp.this)) {
+                    GeofenceManager.syncIfChanged(DetectApp.this, null);
+                } else {
+                    GeofenceManager.monitoringLost(DetectApp.this);
+                }
+            }
+        }, new IntentFilter(LocationManager.MODE_CHANGED_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override public void reconcileMonitoring() {
         // Read the latest configuration here, not a possibly stale snapshot from an I/O thread.
         Set<Long> monitored = new HashSet<>();
-        if (GeofenceManager.hasGeofencePermissions(this)) {
+        if (GeofenceManager.canMonitor(this)) {
             String registered = Prefs.sp(this).getString(Prefs.K_GEOFENCE_SIG, "");
             for (BuildingEntity place : AppDatabase.get(this).dao().geofencedBuildings()) {
                 // A replacement can trigger ENTER for the new circle, but never EXIT for the old one.
@@ -72,6 +88,10 @@ public final class DetectApp extends App implements VisitTracker {
     }
 
     @Override public void transition(long building, boolean entering, long elapsedNs) {
+        if (!GeofenceManager.canMonitor(this)) {
+            GeofenceManager.monitoringLost(this);
+            return;
+        }
         BuildingEntity place = AppDatabase.get(this).dao().building(building);
         if (entering && (place == null || !place.geofenceEnabled)) return;
         int id = store.transition(building, entering, elapsedNs);

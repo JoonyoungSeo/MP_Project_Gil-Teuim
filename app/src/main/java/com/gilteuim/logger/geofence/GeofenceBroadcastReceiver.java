@@ -33,6 +33,9 @@ public class GeofenceBroadcastReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         GeofencingEvent ev = GeofencingEvent.fromIntent(intent);
         if (ev == null || ev.hasError()) {
+            if (ev != null && GeofenceManager.discardsRegistration(ev.getErrorCode())) {
+                GeofenceManager.monitoringLost(context.getApplicationContext());
+            }
             Log.w(TAG, "GeofencingEvent error: " + (ev == null ? "null" : ev.getErrorCode()));
             return;
         }

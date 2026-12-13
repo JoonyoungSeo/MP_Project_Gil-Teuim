@@ -7,6 +7,26 @@ import java.util.function.Consumer;
 final class FenceSync {
     private final ArrayDeque<Consumer<Runnable>> jobs = new ArrayDeque<>();
 
+    // Loss broadcasts run on the same main thread as Play services callbacks, even
+    // while a removal or replacement is pending. Ignore results from the old epoch.
+    private long epoch;
+    private String signature;
+
+    long epoch() { return epoch; }
+    boolean current(long request) { return request == epoch; }
+    String signature() { return signature; }
+
+    void invalidate() {
+        epoch++;
+        signature = null;
+    }
+
+    boolean remember(long request, String value) {
+        if (!current(request)) return false;
+        signature = value;
+        return true;
+    }
+
     void enqueue(Consumer<Runnable> job) {
         jobs.add(job);
         if (jobs.size() == 1) startNext();

@@ -92,8 +92,10 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         @Override public void run() {
             if (!visible) return;
             long current = AppState.detecting ? AppState.detectBuildingId : -1;
-            if (active != current || stopping != AppState.detectStopping
+            boolean monitoring = GeofenceManager.isMonitoringActive();
+            if (registered != monitoring || active != current || stopping != AppState.detectStopping
                     || foreground != AppState.detectForegroundStarted) {
+                registered = monitoring;
                 foreground = AppState.detectForegroundStarted;
                 active = current;
                 stopping = AppState.detectStopping;
@@ -319,7 +321,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         io.execute(() -> GeofenceManager.syncIfChanged(getApplicationContext(), (ok, message) ->
                 runOnUiThread(() -> {
                     if (isDestroyed() || request != syncGeneration) return;
-                    registered = ok && GeofenceManager.hasGeofencePermissions(this);
+                    registered = ok && GeofenceManager.isMonitoringActive();
                     if (!ok && visible && GeofenceManager.hasGeofencePermissions(this)) toast("자동 감지를 켜지 못했어요. 위치 설정을 확인해 주세요.");
                     if (visible) render();
                 })));

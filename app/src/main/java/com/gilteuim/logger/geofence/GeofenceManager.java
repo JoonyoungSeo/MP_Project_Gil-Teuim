@@ -13,7 +13,9 @@ import com.gilteuim.logger.collect.Prefs;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.detect.VisitTracker;
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.location.Geofence;
+import com.google.android.gms.location.GeofenceStatusCodes;
 import com.google.android.gms.location.GeofencingClient;
 import com.google.android.gms.location.GeofencingRequest;
 import com.google.android.gms.location.LocationServices;
@@ -36,8 +38,6 @@ public final class GeofenceManager {
     public static final float DEFAULT_RADIUS_M = 200f;
     private static final int PENDING_REQ_CODE = 5001;
 
-    /** 현재 프로세스에서 마지막으로 성공 동기화한 지오펜스 서명(강제 종료 후 새 프로세스에서는 null). */
-    private static volatile String processSyncedSig = null;
     private static final FenceSync SYNC = new FenceSync();
 
     public interface Callback {
@@ -70,6 +70,26 @@ public final class GeofenceManager {
     /** Android 지오펜스 등록·모니터링 필수 권한(전경 정밀 위치 + 백그라운드 위치) 확인. */
     public static boolean hasGeofencePermissions(Context ctx) {
         return DeviceInfo.hasLocationPermission(ctx) && DeviceInfo.hasBackgroundLocationPermission(ctx);
+    }
+
+    public static boolean canMonitor(Context ctx) {
+        return hasGeofencePermissions(ctx) && DeviceInfo.locationEnabled(ctx);
+    }
+
+    public static boolean isMonitoringActive() {
+        String signature = SYNC.signature();
+        return signature != null && signature.startsWith("1|");
+    }
+
+    static boolean discardsRegistration(int code) {
+        return code == GeofenceStatusCodes.GEOFENCE_NOT_AVAILABLE;
+    }
+
+    /** Main thread only. Preserve the user's station settings for the next sync. */
+    public static void monitoringLost(Context appCtx) {
+        SYNC.invalidate();
+        Prefs.sp(appCtx).edit().remove(Prefs.K_GEOFENCE_SIG).apply();
+        if (appCtx instanceof VisitTracker tracker) tracker.monitoringLost();
     }
 
     /** 지오펜스 전용 명시적 PendingIntent (FLAG_MUTABLE 필수). */
@@ -118,7 +138,12 @@ public final class GeofenceManager {
     @SuppressLint("MissingPermission")
     private static void syncNow(Context appCtx, boolean force, Callback cb) {
         VisitTracker tracker = appCtx instanceof VisitTracker visits ? visits : null;
-        if (tracker != null) tracker.reconcileMonitoring();
+        boolean available = tracker == null ? hasGeofencePermissions(appCtx) : canMonitor(appCtx);
+        if (tracker != null) {
+            if (available) tracker.reconcileMonitoring();
+            else monitoringLost(appCtx);
+        }
+        long epoch = SYNC.epoch();
         List<BuildingEntity> enabled = AppDatabase.get(appCtx).dao().geofencedBuildings();
         List<BuildingEntity> valid = new ArrayList<>();
         for (BuildingEntity b : enabled) {
@@ -130,24 +155,32 @@ public final class GeofenceManager {
         }
         valid.sort(Comparator.comparingLong(b -> b.id));
 
-        boolean permOk = hasGeofencePermissions(appCtx);
-        String targetSig = buildSignature(permOk, valid);
+        String targetSig = buildSignature(available, valid);
         String prevPersistedSig = Prefs.sp(appCtx).getString(Prefs.K_GEOFENCE_SIG, "");
-        if (!force && targetSig.equals(processSyncedSig)) {
-            cb.onResult(permOk, "지오펜스 변경 없음");
+        if (!force && targetSig.equals(SYNC.signature())) {
+            cb.onResult(available, "지오펜스 변경 없음");
             return;
         }
         // 강제 종료 후 새 프로세스 복귀이면서 구성은 그대로일 때는 initialTrigger=0 으로 조용히 복구
-        final int initialTrigger = (!force && processSyncedSig == null && targetSig.equals(prevPersistedSig))
+        final int initialTrigger = (!force && SYNC.signature() == null && targetSig.equals(prevPersistedSig))
                 ? 0
                 : GeofencingRequest.INITIAL_TRIGGER_ENTER;
 
         GeofencingClient client = LocationServices.getGeofencingClient(appCtx);
         PendingIntent pi = geofencePendingIntent(appCtx);
 
-        FenceSync.replace(removed -> client.removeGeofences(pi)
-                .addOnCompleteListener(task -> removed.accept(task.isSuccessful())), added -> {
-            if (valid.isEmpty() || !permOk) {
+        FenceSync.replace(removed -> client.removeGeofences(pi).addOnCompleteListener(task -> {
+            if (SYNC.current(epoch) && task.getException() instanceof ApiException error
+                    && discardsRegistration(error.getStatusCode())) {
+                monitoringLost(appCtx);
+            }
+            removed.accept(task.isSuccessful());
+        }), added -> {
+            if (!SYNC.current(epoch) || (tracker != null && available && !canMonitor(appCtx))) {
+                added.accept(false);
+                return;
+            }
+            if (valid.isEmpty() || !available) {
                 added.accept(true); // Nothing should be registered.
                 return;
             }
@@ -162,29 +195,36 @@ public final class GeofenceManager {
             }
             client.addGeofences(request.build(), pi).addOnCompleteListener(task -> added.accept(task.isSuccessful()));
         }, result -> {
+            if (!SYNC.current(epoch)) {
+                cb.onResult(false, "위치 서비스를 다시 확인해 주세요.");
+                return;
+            }
+            if (tracker != null && available && !canMonitor(appCtx)) {
+                monitoringLost(appCtx);
+                cb.onResult(false, "위치 설정과 권한을 확인해 주세요.");
+                return;
+            }
             if (result == FenceSync.Result.REMOVE_FAILED) {
                 // The old fences may still be live. Keep their last successful signature.
-                processSyncedSig = null;
+                SYNC.invalidate();
                 Log.w(TAG, "Failed to remove geofences");
                 cb.onResult(false, "기존 감지 범위를 해제하지 못했어요.");
                 return;
             }
             if (result == FenceSync.Result.ADD_FAILED) {
-                processSyncedSig = null;
-                Prefs.sp(appCtx).edit().remove(Prefs.K_GEOFENCE_SIG).apply();
-                if (tracker != null) tracker.monitoringLost();
+                monitoringLost(appCtx);
                 Log.w(TAG, "Failed to register geofences after removal");
                 cb.onResult(false, "감지 범위를 등록하지 못했어요. 위치 설정을 확인해 주세요.");
                 return;
             }
-            processSyncedSig = targetSig;
+            SYNC.remember(epoch, targetSig);
             Prefs.sp(appCtx).edit().putString(Prefs.K_GEOFENCE_SIG, targetSig).apply();
             if (valid.isEmpty()) {
                 Log.i(TAG, "No active geofences to register.");
                 cb.onResult(true, "활성 지오펜스 0개");
-            } else if (!permOk) {
-                Log.w(TAG, "Background location permission missing; geofence monitoring paused.");
-                cb.onResult(false, "자동 감지를 쓰려면 위치 권한을 ‘항상 허용’으로 바꿔 주세요.");
+            } else if (!available) {
+                Log.w(TAG, "Location unavailable; geofence monitoring paused.");
+                cb.onResult(false, "위치를 켜고 위치 권한을 ‘항상 허용’으로 바꿔 주세요.");
             } else {
                 Log.i(TAG, "Registered " + valid.size() + " geofences (initialTrigger=" + initialTrigger + ").");
                 cb.onResult(true, "지오펜스 " + valid.size() + "개 등록됨");
@@ -211,9 +251,9 @@ public final class GeofenceManager {
         return !region(b).equals(registered.substring(start, end < 0 ? registered.length() : end));
     }
 
-    private static String buildSignature(boolean permOk, List<BuildingEntity> valid) {
+    private static String buildSignature(boolean available, List<BuildingEntity> valid) {
         StringBuilder sb = new StringBuilder();
-        sb.append(permOk ? "1" : "0");
+        sb.append(available ? "1" : "0");
         for (BuildingEntity b : valid) {
             sb.append('|').append(b.id).append(':').append(region(b));
         }
