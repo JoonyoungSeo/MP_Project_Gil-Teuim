@@ -162,4 +162,21 @@ public class ProgressCalcTest {
         e.revision = 3;
         assertEquals(4, e.tombstone(0).revision);
     }
+
+    @Test public void recommendCarrySkipsModeThatCannotAdvance() {
+        // 백운: 대기 2회 중 hand_view 1회 → hand_view는 대기를 더 못 한다(절반 상한). 전체 합은 hand_view가 가장 적어도 추천은 다른 방식.
+        List<Ev> l = new ArrayList<>();
+        l.add(ev("wait", "hand_view", 0, 5));
+        for (String k : new String[]{"elevator", "escalator"}) {
+            l.add(ev(k, "hand_swing", 10, 15));
+            l.add(ev(k, "pocket", 20, 25)); l.add(ev(k, "pocket", 30, 35));
+            l.add(ev(k, "bag", 40, 45));
+        }
+        l.add(ev("ordinary", "pocket", 100, 400));
+        ProgressCalc.Result r = ProgressCalc.compute(RoutePlan.byCode("baegun_stn"), l, null);
+        assertNull(r.recommendNext("hand_view"));
+        String c = r.recommendCarry();
+        assertNotEquals("hand_view", c);
+        assertNotNull(r.recommendNext(c));
+    }
 }

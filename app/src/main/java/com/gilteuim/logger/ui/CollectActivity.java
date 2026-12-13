@@ -49,6 +49,7 @@ public class CollectActivity extends BaseActivity {
     private View panelIdle, panelActive, btnLobby, btnStop;
     private MaterialButton btnEndBig, btnUndo;
     private final MaterialButton[] kindBtn = new MaterialButton[KIND_BTN.length];
+    private MaterialButton btnMovingWalk; // 경로 계획 밖 세션 전용(체크리스트 밖)
     private boolean everRan;
 
     // 진행률: 종료된 세션 이벤트(백그라운드 1회 로드) + 현재 세션 이벤트(마킹 때마다 다시 집계)
@@ -105,6 +106,9 @@ public class CollectActivity extends BaseActivity {
             kindBtn[i].setText(Labels.kind(this, kind));
             kindBtn[i].setOnClickListener(v -> onKindClicked(v, kind));
         }
+        btnMovingWalk = findViewById(R.id.btn_k_moving_walk);
+        btnMovingWalk.setText(Labels.kind(this, "moving_walk"));
+        btnMovingWalk.setOnClickListener(v -> onKindClicked(v, "moving_walk"));
         btnEndBig.setOnClickListener(v -> onEndClicked(v));
         btnUndo.setOnClickListener(v -> onUndoClicked(v));
         btnLobby.setOnClickListener(v ->
@@ -225,6 +229,7 @@ public class CollectActivity extends BaseActivity {
             btnEndBig.setTextColor(0xFFFFFFFF);
         }
         boolean stopping = AppState.stopping;
+        btnMovingWalk.setEnabled(!stopping);
         for (int i = 0; i < kindBtn.length; i++) {
             boolean na = res != null && res.isNa(i);
             kindBtn[i].setEnabled(!stopping && !na);
@@ -250,10 +255,12 @@ public class CollectActivity extends BaseActivity {
         RoutePlan.Station st = RoutePlan.byCode(AppState.sessionBuildingCode);
         if (st == null) { // 경로 계획에 없는 건물(dev_home 등): 진행률 없이 버튼만
             res = null;
+            btnMovingWalk.setVisibility(View.VISIBLE);
             nextRec.setText(R.string.next_rec_no_plan);
             for (int i = 0; i < kindBtn.length; i++) styleKind(i, null);
             return;
         }
+        btnMovingWalk.setVisibility(View.GONE);
         if (baseline == null) { nextRec.setText(R.string.next_rec_unknown); return; }
         List<ProgressCalc.Ev> evs = new ArrayList<>(baseline);
         evs.addAll(ProgressRepo.sessionEvents(dao, AppState.sessionId)); // 진행 중 세션의 종료된 이벤트

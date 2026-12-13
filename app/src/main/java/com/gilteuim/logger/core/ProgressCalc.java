@@ -72,13 +72,20 @@ public final class ProgressCalc {
             return t;
         }
 
-        /** 이 역에서 가장 덜 모은 휴대 방식(동률이면 hand_view → pocket → hand_swing → bag 순). */
+        /**
+         * 이 역에서 가장 덜 모은 휴대 방식(동률이면 hand_view → pocket → hand_swing → bag 순).
+         * 아직 끝나지 않은 항목이 있으면, 실제로 그 항목을 한 건 더 진행할 수 있는 방식(recommendNext != null)만 후보로 삼는다.
+         * 후보가 하나도 없으면(모두 완료 등) 전체 최소 방식.
+         */
         public String recommendCarry() {
             int[] t = carryTotals();
             String best = null; int bestN = Integer.MAX_VALUE;
-            for (String c : RoutePlan.CARRY_TIE_ORDER) {
-                int n = t[RoutePlan.carryIndex(c)];
-                if (n < bestN) { bestN = n; best = c; }
+            for (int pass = 0; pass < 2 && best == null; pass++) {
+                for (String c : RoutePlan.CARRY_TIE_ORDER) {
+                    if (pass == 0 && recommendNext(c) == null) continue;
+                    int n = t[RoutePlan.carryIndex(c)];
+                    if (n < bestN) { bestN = n; best = c; }
+                }
             }
             return best;
         }

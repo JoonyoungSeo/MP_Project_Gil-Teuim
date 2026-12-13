@@ -47,6 +47,10 @@
                     android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
                     android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
             </LinearLayout>
+            <!-- 경로 계획 밖(고급/커스텀 건물) 세션에서만 보임. 체크리스트 목표에는 포함되지 않는다. -->
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_moving_walk"
+                android:layout_width="match_parent" android:layout_height="64dp" android:layout_margin="4dp"
+                android:visibility="gone" android:textSize="18sp" app:cornerRadius="24dp" />
         </LinearLayout>
 
         <!-- 진행 중: 화면 가득한 [끝] 버튼 하나. 한 번 더 누르면 종료. -->
