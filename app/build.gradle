@@ -29,6 +29,14 @@ android {
             minifyEnabled false
             manifestPlaceholders = [appLabel: '@string/app_name']
         }
+        // 현장 수집용: applicationId 를 그대로(com.gilteuim.logger, 접미사 없음) 두고 debug 서명으로 빌드해
+        // 폰에 이미 설치된 같은 패키지 앱을 `adb install -r` 로 업그레이드(기존 데이터 보존)한다. debug/.detect·release 는 변경 없음.
+        field {
+            debuggable true
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+            manifestPlaceholders = [appLabel: '길트임 (데이터 수집)']
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

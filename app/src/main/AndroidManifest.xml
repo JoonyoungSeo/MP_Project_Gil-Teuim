@@ -25,12 +25,15 @@
         android:label="${appLabel}"
         android:theme="@style/Theme.GilTeuim">
 
-        <activity android:name=".ui.HomeActivity" android:exported="true" android:launchMode="singleTop">
+        <!-- 런처: 오늘의 수집 체크리스트(홈). 기존 홈(건물 사전·감지)은 HomeActivity 로 보존되어 메뉴 '고급'에서 연다. -->
+        <activity android:name=".ui.ChecklistHomeActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".ui.StationActivity" />
+        <activity android:name=".ui.HomeActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".ui.CollectActivity" android:launchMode="singleTop" />
         <activity android:name=".ui.SessionsActivity" />
         <activity android:name=".ui.EditorActivity" />

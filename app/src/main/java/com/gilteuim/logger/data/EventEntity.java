@@ -24,6 +24,20 @@ public class EventEntity implements EventRevisions.Rev {
     @Override public String eventId() { return eventId; }
     @Override public int revision() { return revision; }
 
+    /**
+     * 되돌리기용 삭제 표식: 원본 행은 그대로 두고 revision+1, kind=deleted 인 새 행을 만든다
+     * (events.csv 포맷·revision 연속성 규칙 불변). 아직 열려 있던 이벤트는 끝 시각을 채워 유효한 행으로 만든다.
+     */
+    public EventEntity tombstone(long nowNs) {
+        EventEntity t = copy();
+        t.rowId = 0;
+        t.revision = revision + 1;
+        t.kind = "deleted";
+        t.source = "button";
+        if (t.tEndNs < 0) t.tEndNs = Math.max(nowNs, t.tStartNs);
+        return t;
+    }
+
     public EventEntity copy() {
         EventEntity e = new EventEntity();
         e.eventId = eventId; e.sessionId = sessionId; e.revision = revision; e.kind = kind;

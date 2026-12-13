@@ -47,6 +47,7 @@ public class CollectionService extends Service {
     public static final String ACTION_STOP = "com.gilteuim.logger.STOP";
     public static final String ACTION_MARK_START = "com.gilteuim.logger.MARK_START";
     public static final String ACTION_LOBBY_MARK = "com.gilteuim.logger.LOBBY_MARK";
+    public static final String ACTION_UNDO_MARK = "com.gilteuim.logger.UNDO_MARK";
     public static final String ACTION_MARK_END = "com.gilteuim.logger.MARK_END";
     public static final String EXTRA_BUILDING_ID = "building_id";
     public static final String EXTRA_BUILDING_CODE = "building_code";
@@ -76,6 +77,8 @@ public class CollectionService extends Service {
     private String writeError;
     private long latencyUs;
     private EventEntity openEvent;
+    /** 이 세션에서 버튼으로 만든 마킹(최신이 마지막). 되돌리기는 여기서 하나씩 꺼낸다. */
+    private final java.util.ArrayList<EventEntity> markStack = new java.util.ArrayList<>();
     private final Runnable ticker = new Runnable() {
         private int n = 0;
         @Override public void run() {
@@ -104,6 +107,8 @@ public class CollectionService extends Service {
             // 스캔 요청 전용: events.csv 라벨에는 영향 없음
             AppState.lobbyMarkCount++;
             AppState.lobbyMarkMsg = wifi == null ? "reduced_mode_no_wifi" : wifi.requestLobbyMark();
+        } else if (ACTION_UNDO_MARK.equals(a)) {
+            undoLastMark(SystemClock.elapsedRealtimeNanos());
         } else if (ACTION_MARK_END.equals(a)) {
             markEnd(intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
         }
@@ -194,6 +199,10 @@ public class CollectionService extends Service {
         AppState.collecting = true;
         AppState.sessionId = id;
         AppState.startElapsedNs = s.startElapsedNs;
+        AppState.sessionBuildingCode = s.buildingCode;
+        AppState.sessionCarry = s.carry;
+        AppState.undoKind = null;
+        AppState.marksVersion++;
         AppState.reduced = !locOk;
         if (!foregroundStarted && !locOk) {
             // 축소 모드: FGS 없음. 알림 없이 화면 켠 상태에서 수집.
@@ -225,8 +234,12 @@ public class CollectionService extends Service {
         e.source = "button";
         e.rowId = dao.insertEvent(e);
         openEvent = e;
+        markStack.add(e);
+        AppState.openEventStartNs = tNs;
         AppState.openEventKind = kind;
         AppState.openEventCount++;
+        AppState.undoKind = kind;
+        AppState.marksVersion++;
         if (wifi != null) wifi.requestIfStale();
     }
 
@@ -236,6 +249,23 @@ public class CollectionService extends Service {
         dao.updateEvent(openEvent);
         openEvent = null;
         AppState.openEventKind = null;
+        AppState.marksVersion++;
+    }
+
+    /**
+     * 직전 마킹 되돌리기. 원본 행은 지우지 않고 revision+1 의 kind=deleted 표식 행을 추가한다
+     * (events.csv 포맷·revision 규칙 불변; 진행 중이던 이벤트도 같은 방식으로 취소).
+     */
+    private synchronized void undoLastMark(long nowNs) {
+        if (session == null || stopping || markStack.isEmpty()) return;
+        EventEntity last = markStack.remove(markStack.size() - 1);
+        dao.insertEvent(last.tombstone(nowNs));
+        if (last == openEvent) {
+            openEvent = null;
+            AppState.openEventKind = null;
+        }
+        AppState.undoKind = markStack.isEmpty() ? null : markStack.get(markStack.size() - 1).kind;
+        AppState.marksVersion++;
     }
 
     // ---- 쓰기 실패 ----
@@ -356,6 +386,10 @@ public class CollectionService extends Service {
         AppState.sessionId = null;
         AppState.openEventKind = null;
         AppState.openEventCount = 0;
+        AppState.undoKind = null;
+        AppState.sessionBuildingCode = null;
+        AppState.sessionCarry = null;
+        markStack.clear();
         session = null;
         if (foregroundStarted) ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
         foregroundStarted = false;

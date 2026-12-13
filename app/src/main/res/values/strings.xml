@@ -148,4 +148,49 @@
     <string name="tile_detect_label">길트임 감지</string>
     <string name="tile_detect_active">길트임 감지 중</string>
     <string name="tile_detect_idle">탭하여 시작</string>
+
+    <!-- 현장 수집 체크리스트 UI -->
+    <string name="checklist_title">오늘의 수집</string>
+    <string name="menu_advanced">고급(건물·감지)</string>
+    <string name="checklist_hint">역 카드를 눌러 수집을 시작하세요. 항목을 길게 누르면 “시설 없음”(목표에서 제외)으로 바꿀 수 있습니다.</string>
+    <string name="station_done_mark">✓ 완료</string>
+    <string name="item_na_suffix">시설 없음</string>
+    <string name="item_no_target">목표 없음</string>
+    <string name="na_toggled_on">%1$s: 시설 없음으로 표시(목표에서 제외)</string>
+    <string name="na_toggled_off">%1$s: 목표에 다시 포함</string>
+    <string name="carry_short_hand_view">손</string>
+    <string name="carry_short_hand_swing">흔듦</string>
+    <string name="carry_short_pocket">주머니</string>
+    <string name="carry_short_bag">가방</string>
+    <string name="carry_line_fmt">휴대: %1$s</string>
+    <string name="carry_next_fmt">다음 추천 %1$s</string>
+    <string name="station_title_fmt">%1$s · %2$s</string>
+    <string name="station_progress_fmt">진행 %1$d%%</string>
+    <string name="station_reid_hint">로비 재식별: 엘리베이터 승강장 2곳 이상, 각 2회 이상 탑승(탑승 전 [로비 도착] 버튼 사용)</string>
+    <string name="station_external_lock">외부 시험 전용 — 학습·검증에 사용하지 않음(split_role=test_external 고정)</string>
+    <string name="station_carry_title">휴대 방식 (추천: 가장 덜 모은 방식)</string>
+    <string name="station_recommended_suffix"> (추천)</string>
+    <string name="session_start_big">세션 시작</string>
+    <string name="station_missing">이 역의 건물 정보를 찾을 수 없습니다. 앱을 다시 열어 주세요.</string>
+    <string name="station_na_button">시설 없음</string>
+    <string name="station_na_restore">복원</string>
+    <string name="next_rec_fmt">다음 추천: %1$s · %2$s</string>
+    <string name="next_rec_none_done">이 역 목표를 모두 채웠습니다 ✓</string>
+    <string name="next_rec_other_carry">이 휴대 방식으로 더 모을 항목이 없습니다 — 새 세션은 %1$s 로 시작하세요</string>
+    <string name="next_rec_unknown">진행률 계산 중…</string>
+    <string name="next_rec_no_plan">경로 계획에 없는 건물입니다(진행률 없음)</string>
+    <string name="kind_btn_remaining">남은 %1$s</string>
+    <string name="kind_btn_done">✓ %1$s</string>
+    <string name="kind_btn_no_target">목표 없음</string>
+    <string name="kind_btn_na">시설 없음</string>
+    <string name="end_big">끝</string>
+    <string name="end_big_sub">%1$s  %2$s</string>
+    <string name="end_hint">한 번 더 누르면 종료</string>
+    <string name="btn_lobby_short">로비 도착</string>
+    <string name="btn_undo">되돌리기</string>
+    <string name="btn_undo_fmt">되돌리기\n%1$s</string>
+    <string name="undone_toast">직전 마킹을 취소했습니다(원본은 보존, deleted 표식 추가)</string>
+    <string name="stop_confirm_title">세션을 종료할까요?</string>
+    <string name="stop_confirm_msg">종료하면 동기음이 울리고 파일이 저장됩니다.</string>
+    <string name="unit_min">%1$s분</string>
 </resources>

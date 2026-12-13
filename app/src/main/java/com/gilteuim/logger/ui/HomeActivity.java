@@ -132,7 +132,10 @@ public class HomeActivity extends BaseActivity {
     }
 
     private void reload() {
-        buildings = dao.buildings();
+        buildings = new ArrayList<>();
+        for (BuildingEntity be : dao.buildings()) {
+            if (!com.gilteuim.logger.core.RoutePlan.isHidden(be.code)) buildings.add(be); // 이전 프리셋은 숨김(데이터는 유지)
+        }
         List<String> names = new ArrayList<>();
         for (BuildingEntity e : buildings) names.add(e.name);
         buildingView.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));

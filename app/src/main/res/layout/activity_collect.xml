@@ -6,61 +6,80 @@
     <com.google.android.material.appbar.MaterialToolbar android:id="@+id/toolbar" android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize" app:title="@string/collecting" />
 
-    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-        android:orientation="vertical" android:padding="16dp">
+    <TextView android:id="@+id/next_rec" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingStart="16dp" android:paddingEnd="16dp" android:paddingTop="6dp" android:paddingBottom="6dp"
+        android:textAppearance="?attr/textAppearanceTitleMedium" android:text="@string/next_rec_unknown" />
 
-        <TextView android:id="@+id/timer" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:text="00:00:00" android:textAppearance="?attr/textAppearanceDisplayMedium" />
-        <TextView android:id="@+id/stats" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:textAppearance="?attr/textAppearanceBodyMedium" />
-        <TextView android:id="@+id/reduced" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:visibility="gone" android:text="@string/reduced_notice"
-            android:textColor="?attr/colorError" android:layout_marginTop="8dp" />
+    <TextView android:id="@+id/reduced" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:paddingStart="16dp" android:paddingEnd="16dp" android:visibility="gone" android:text="@string/reduced_notice"
+        android:textColor="?attr/colorError" />
 
-        <com.google.android.material.chip.ChipGroup android:id="@+id/kind_group" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:layout_marginTop="16dp"
-            app:singleSelection="true" app:selectionRequired="true">
-            <com.google.android.material.chip.Chip android:id="@+id/kind_elevator" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:checked="true" android:text="@string/kind_elevator" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_escalator" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_escalator" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_moving_walk" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_moving_walk" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_stairs" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_stairs" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_wait" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_wait" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_pass" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_pass" />
-            <com.google.android.material.chip.Chip android:id="@+id/kind_ordinary" style="@style/Widget.Material3.Chip.Filter"
-                android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/kind_ordinary" />
-        </com.google.android.material.chip.ChipGroup>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:paddingStart="12dp" android:paddingEnd="12dp">
 
-        <TextView android:id="@+id/marking" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:layout_marginTop="8dp" android:textAppearance="?attr/textAppearanceTitleMedium" />
-
-        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
-            android:orientation="horizontal" android:layout_marginTop="8dp">
-            <com.google.android.material.button.MaterialButton android:id="@+id/btn_mark_start" android:layout_width="0dp"
-                android:layout_weight="1" android:layout_height="match_parent" android:text="@string/btn_start"
-                android:textSize="32sp" />
-            <com.google.android.material.button.MaterialButton android:id="@+id/btn_mark_end" android:layout_width="0dp"
-                android:layout_weight="1" android:layout_height="match_parent" android:text="@string/btn_end"
-                android:textSize="32sp" android:layout_marginStart="12dp" android:enabled="false"
-                style="@style/Widget.Material3.Button.TonalButton" />
+        <!-- 대기 상태: 수단별 큰 버튼 6개 (남은 개수 표시). 누르면 그 이벤트가 바로 시작된다. -->
+        <LinearLayout android:id="@+id/panel_idle" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:orientation="vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_elevator" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_escalator" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_stairs" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_wait" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_pass" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_ordinary" android:layout_width="0dp"
+                    android:layout_weight="1" android:layout_height="match_parent" android:layout_margin="4dp"
+                    android:textSize="22sp" android:lineSpacingExtra="4dp" app:cornerRadius="24dp" />
+            </LinearLayout>
+            <!-- 경로 계획 밖(고급/커스텀 건물) 세션에서만 보임. 체크리스트 목표에는 포함되지 않는다. -->
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_k_moving_walk"
+                android:layout_width="match_parent" android:layout_height="64dp" android:layout_margin="4dp"
+                android:visibility="gone" android:textSize="18sp" app:cornerRadius="24dp" />
         </LinearLayout>
 
-        <com.google.android.material.button.MaterialButton android:id="@+id/btn_lobby" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/btn_lobby"
-            style="@style/Widget.Material3.Button.TonalButton" />
-        <TextView android:id="@+id/lobby_msg" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:gravity="center" android:textAppearance="?attr/textAppearanceBodySmall" />
+        <!-- 진행 중: 화면 가득한 [끝] 버튼 하나. 한 번 더 누르면 종료. -->
+        <LinearLayout android:id="@+id/panel_active" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:orientation="vertical" android:visibility="gone">
+            <com.google.android.material.button.MaterialButton android:id="@+id/btn_end_big" android:layout_width="match_parent"
+                android:layout_height="match_parent" android:layout_margin="4dp" android:textSize="30sp"
+                android:lineSpacingExtra="8dp" app:cornerRadius="28dp" android:text="@string/end_big" />
+        </LinearLayout>
+    </FrameLayout>
 
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
-            android:text="@string/label_note" android:textAppearance="?attr/textAppearanceBodySmall" />
-
-        <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/btn_stop_session"
-            style="@style/Widget.Material3.Button.OutlinedButton" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"
+        android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="4dp">
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_undo" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="76dp" android:layout_margin="4dp" android:text="@string/btn_undo"
+            android:textSize="16sp" style="@style/Widget.Material3.Button.OutlinedButton" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/btn_lobby" android:layout_width="0dp"
+            android:layout_weight="1" android:layout_height="76dp" android:layout_margin="4dp" android:text="@string/btn_lobby_short"
+            android:textSize="20sp" style="@style/Widget.Material3.Button.TonalButton" />
     </LinearLayout>
+
+    <TextView android:id="@+id/lobby_msg" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:textAppearance="?attr/textAppearanceBodySmall" />
+    <TextView android:id="@+id/stats" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:textAppearance="?attr/textAppearanceBodySmall" />
+    <TextView android:id="@+id/timer" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center" android:text="00:00:00" android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+    <com.google.android.material.button.MaterialButton android:id="@+id/btn_stop" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_margin="12dp" android:text="@string/btn_stop_session"
+        style="@style/Widget.Material3.Button.OutlinedButton" />
 </LinearLayout>
