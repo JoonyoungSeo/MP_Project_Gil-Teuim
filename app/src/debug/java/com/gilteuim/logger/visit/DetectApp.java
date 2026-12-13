@@ -6,6 +6,7 @@ import android.provider.Settings;
 
 import com.gilteuim.logger.App;
 import com.gilteuim.logger.collect.AppState;
+import com.gilteuim.logger.collect.Prefs;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.detect.DetectionService;
@@ -43,8 +44,11 @@ public final class DetectApp extends App implements VisitTracker {
         // Read the latest configuration here, not a possibly stale snapshot from an I/O thread.
         Set<Long> monitored = new HashSet<>();
         if (GeofenceManager.hasGeofencePermissions(this)) {
+            String registered = Prefs.sp(this).getString(Prefs.K_GEOFENCE_SIG, "");
             for (BuildingEntity place : AppDatabase.get(this).dao().geofencedBuildings()) {
-                if (GeofenceManager.isValidCoordinates(place.latitude, place.longitude)) monitored.add(place.id);
+                // A replacement can trigger ENTER for the new circle, but never EXIT for the old one.
+                if (GeofenceManager.isValidCoordinates(place.latitude, place.longitude)
+                        && !GeofenceManager.regionReplaced(registered, place)) monitored.add(place.id);
             }
         }
         for (VisitStore.OpenVisit visit : store.retireUnmonitored(monitored, SystemClock.elapsedRealtimeNanos())) {

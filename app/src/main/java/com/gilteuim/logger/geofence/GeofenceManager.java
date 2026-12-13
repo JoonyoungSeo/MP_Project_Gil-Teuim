@@ -148,7 +148,7 @@ public final class GeofenceManager {
             }
             List<Geofence> list = new ArrayList<>();
             for (BuildingEntity b : valid) {
-                float radius = Math.max(50f, b.geofenceRadiusM > 0 ? b.geofenceRadiusM : DEFAULT_RADIUS_M);
+                float radius = effectiveRadius(b);
                 try {
                     list.add(new Geofence.Builder()
                             .setRequestId(requestIdFor(b.id))
@@ -186,13 +186,30 @@ public final class GeofenceManager {
         });
     }
 
+    private static float effectiveRadius(BuildingEntity b) {
+        return Math.max(50f, b.geofenceRadiusM > 0 ? b.geofenceRadiusM : DEFAULT_RADIUS_M);
+    }
+
+    private static String region(BuildingEntity b) {
+        return String.format(Locale.US, "%.6f,%.6f,%.1f", b.latitude, b.longitude, effectiveRadius(b));
+    }
+
+    /** Compare only this building against the last successful registration, at sync precision. */
+    public static boolean regionReplaced(String registered, BuildingEntity b) {
+        if (registered == null || !registered.startsWith("1|")) return false;
+        String key = "|" + b.id + ":";
+        int start = registered.indexOf(key);
+        if (start < 0) return false;
+        start += key.length();
+        int end = registered.indexOf('|', start);
+        return !region(b).equals(registered.substring(start, end < 0 ? registered.length() : end));
+    }
+
     private static String buildSignature(boolean permOk, List<BuildingEntity> valid) {
         StringBuilder sb = new StringBuilder();
         sb.append(permOk ? "1" : "0");
         for (BuildingEntity b : valid) {
-            float radius = Math.max(50f, b.geofenceRadiusM > 0 ? b.geofenceRadiusM : DEFAULT_RADIUS_M);
-            sb.append('|').append(b.id).append(':')
-                    .append(String.format(Locale.US, "%.6f,%.6f,%.1f", b.latitude, b.longitude, radius));
+            sb.append('|').append(b.id).append(':').append(region(b));
         }
         return sb.toString();
     }

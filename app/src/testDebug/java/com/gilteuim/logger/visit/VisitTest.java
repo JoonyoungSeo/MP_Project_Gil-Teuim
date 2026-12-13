@@ -1,6 +1,8 @@
 package com.gilteuim.logger.visit;
 
+import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.data.RideCandidateEntity;
+import com.gilteuim.logger.geofence.GeofenceManager;
 
 import org.junit.Test;
 
@@ -89,5 +91,38 @@ public class VisitTest {
         assertFalse(VisitReview.canDismiss(Set.of(10L), List.of(deferred, added)));
         assertTrue(VisitReview.canDismiss(Set.of(10L, 11L), List.of(deferred)));
         assertTrue(VisitReview.canDismiss(Set.of(10L), List.of()));
+    }
+
+    @Test public void changingCenterOrRadiusRetiresOnlyThatRegion() {
+        String registered = "1|2:0.000000,0.000000,200.0|12:1.000000,1.000000,200.0";
+        BuildingEntity a = new BuildingEntity(), b = new BuildingEntity();
+        a.id = 2;
+        a.latitude = a.longitude = 0.0;
+        b.id = 12;
+        b.latitude = b.longitude = 1.0;
+        a.geofenceRadiusM = 50;
+        assertTrue(GeofenceManager.regionReplaced(registered, a));
+        assertFalse(GeofenceManager.regionReplaced(registered, b));
+        a.geofenceRadiusM = 200;
+        a.latitude = 0.001;
+        assertTrue(GeofenceManager.regionReplaced(registered, a));
+        a.latitude = 0.0;
+        a.longitude = 0.001;
+        assertTrue(GeofenceManager.regionReplaced(registered, a));
+        a.longitude = 0.0;
+        a.name = "renamed";
+        assertFalse(GeofenceManager.regionReplaced(registered, a));
+    }
+
+    @Test public void sameEffectiveRadiusAndUnrelatedRegistrationsDoNotSplitAVisit() {
+        BuildingEntity a = new BuildingEntity();
+        a.id = 2;
+        a.latitude = a.longitude = 0.0;
+        a.geofenceRadiusM = 40;
+        assertFalse(GeofenceManager.regionReplaced("1|2:0.000000,0.000000,50.0", a));
+        assertFalse(GeofenceManager.regionReplaced("1|12:0.000000,0.000000,200.0", a));
+        assertFalse(GeofenceManager.regionReplaced("", a));
+        a.geofenceRadiusM = 0;
+        assertFalse(GeofenceManager.regionReplaced("1|2:0.000000,0.000000,200.0", a));
     }
 }
