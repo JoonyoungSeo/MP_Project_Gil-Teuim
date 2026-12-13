@@ -35,7 +35,7 @@ android {
             debuggable true
             minifyEnabled false
             signingConfig signingConfigs.debug
-            manifestPlaceholders = [appLabel: '길트임 로거']
+            manifestPlaceholders = [appLabel: '길트임 (데이터 수집)']
         }
     }
     compileOptions {
