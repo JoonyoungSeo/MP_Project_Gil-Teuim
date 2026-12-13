@@ -1,7 +1,7 @@
 """Data intake, quality control, and exploratory inspection CLI.
 
 Usage:
-    python -m analysis.intake --raw ~/GilTeuim_data/raw --out ~/GilTeuim_data/runs/2026-12-01
+    python -m analysis.intake --raw "$DATA_DIR" --out "$QC_DIR"
 
 Features:
 - Discovers ZIP archives and session folders strictly from `session.json` first so external test
@@ -1295,7 +1295,7 @@ def run_intake(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Gil-Teuim (길트임) Data Intake, QC, and Train-Only Exploratory Report")
-    p.add_argument("--raw", required=True, help="Directory of collected session ZIPs/folders (e.g. ~/GilTeuim_data/raw)")
+    p.add_argument("--raw", required=True, help="Directory of collected session ZIPs/folders")
     p.add_argument("--out", required=True, help="Output directory for intake_report.md and PNG figures")
     p.add_argument(
         "--no-facility",
