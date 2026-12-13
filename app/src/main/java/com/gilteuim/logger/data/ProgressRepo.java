@@ -18,6 +18,9 @@ public final class ProgressRepo {
         return buildingRowId > 0 && s.buildingId == buildingRowId && s.buildingCode == null;
     }
 
+    /** 개발(dev) 세션(감지 원시 기록·집에서 만든 세션)은 연구 수집 목표에 넣지 않는다. */
+    private static boolean isDev(SessionEntity s) { return s != null && "dev".equals(s.splitRole); }
+
     private static void addEvents(AppDao dao, String sessionId, List<ProgressCalc.Ev> out) {
         for (EventEntity e : EventRevisions.latest(dao.events(sessionId))) {
             if ("deleted".equals(e.kind)) continue;
@@ -32,7 +35,7 @@ public final class ProgressRepo {
         List<ProgressCalc.Ev> out = new ArrayList<>();
         for (SessionEntity s : dao.sessions()) {
             if (!"completed".equals(s.status) && !"aborted".equals(s.status)) continue;
-            if (!matchesBuilding(s, buildingCode, rowId)) continue;
+            if (isDev(s) || !matchesBuilding(s, buildingCode, rowId)) continue;
             addEvents(dao, s.sessionId, out);
         }
         return out;
@@ -41,7 +44,7 @@ public final class ProgressRepo {
     /** 진행 중인 현재 세션의 이벤트(수집 화면의 실시간 남은 개수용). */
     public static List<ProgressCalc.Ev> sessionEvents(AppDao dao, String sessionId) {
         List<ProgressCalc.Ev> out = new ArrayList<>();
-        if (sessionId != null) addEvents(dao, sessionId, out);
+        if (sessionId != null && !isDev(dao.session(sessionId))) addEvents(dao, sessionId, out);
         return out;
     }
 }
