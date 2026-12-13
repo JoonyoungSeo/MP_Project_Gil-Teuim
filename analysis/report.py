@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .buildings import EXTERNAL_TEST_BUILDINGS, LOBBY_REID_BUILDING_ID
 from .preprocess import GRAVITY_STD
 from .schema import POSITIVE_CLASSES, TARGET_CLASSES, PreprocessedSession, PredictedEvent, SessionData
 
@@ -341,10 +342,11 @@ def generate_report(
         )
         lines.append("")
 
+    ext_bldg_label = ", ".join(sorted(EXTERNAL_TEST_BUILDINGS))
     lines.append("## 1. 실행 요약 및 외부 시험(건물 B) 잠금 상태")
     lines.append(f"- **분류기**: `{results['classifier_type']}`")
     lines.append(f"- **동결 해시 (SHA-256)**: `{results['freeze_hash']}`")
-    lines.append(f"- **외부 시험 건물 B (`ganseok_stn`) 상태**: `{results['external_test_status']}`")
+    lines.append(f"- **외부 시험 건물 B (`{ext_bldg_label}`) 상태**: `{results['external_test_status']}`")
     lines.append(f"- **비교 모델 수**: {len(results['model_names'])} (`{', '.join(results['model_names'])}`)")
     lines.append("")
 
@@ -482,7 +484,7 @@ def generate_report(
     elif str(results.get("external_test_status", "")).startswith("UNLOCKED"):
         lines.append(
             "### 사전 등록 H1 판정 결과 (외부 시험 건물 B): **`INCONCLUSIVE`**\n"
-            "- 외부 시험 잠금이 해제되었으나 평가 가능한 건물 B(`ganseok_stn`) 세션이 0개입니다."
+            f"- 외부 시험 잠금이 해제되었으나 평가 가능한 건물 B(`{ext_bldg_label}`) 세션이 0개입니다."
         )
     else:
         lines.append(
@@ -517,7 +519,14 @@ def generate_report(
     if reid:
         win_s = reid.get("primary_wifi_max_age_s", 15.0)
         win_lbl = f"{int(win_s)}s" if float(win_s).is_integer() else f"{win_s:g}s"
-        lines.append("## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 (Wi-Fi 포함 vs 제외)")
+        reid_bldg = (reid.get("with_wifi") or {}).get("target_building") or LOBBY_REID_BUILDING_ID
+        reid_split = reid.get("eval_split", "test_internal")
+        lines.append(f"## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 — `{reid_bldg}` (`{reid_split}`, Wi-Fi 포함 vs 제외)")
+        if reid.get("detector_in_sample"):
+            lines.append(
+                "- 평가 방식: `test_internal` 세션이 없어 로비 템플릿은 세션 단위 Leave-One-Session-Out(LOSO)로 "
+                "분리 평가하였으며, 탐지기 예측 이벤트는 `train` 분할 내 출력(in-sample)을 사용했습니다."
+            )
         lines.append(
             f"- Wi-Fi 규칙: 승차 전 수신 완료(`t_recv <= t_board`) 스캔 중 `t_seen >= t_board - {win_lbl}` 관측만 사용 "
             "(승차 이후 수신 스캔 사용 금지)."

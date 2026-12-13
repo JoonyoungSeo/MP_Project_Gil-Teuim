@@ -48,9 +48,9 @@ def test_freeze_hash_includes_secondary_no_hn_and_preprocessing(tmp_path: Path) 
     assert m1["payload"]["preprocessing"]["max_gap_ns"] == 500_000_000
     assert m1["payload"]["secondary_no_hard_negatives"] is not None
 
-    # Change `wait` to `ordinary` in a1_train_01/events.csv: 3-class targets are identical,
+    # Change `wait` to `ordinary` in bupyeong_train_01/events.csv: 3-class targets are identical,
     # so primary models stay identical, but the no-hard-negatives training set changes!
-    ev_p = data_dir / "a1_train_01" / "events.csv"
+    ev_p = data_dir / "bupyeong_train_01" / "events.csv"
     ev_p.write_text(ev_p.read_text(encoding="utf-8").replace(",wait,", ",ordinary,"), encoding="utf-8")
     res2 = run_pipeline(data_dir, tmp_path / "out2", n_bootstrap=50, seed=42)
     assert res2["freeze_hash"] != res1["freeze_hash"]

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .buildings import LOBBY_REID_BUILDING_ID
 from .decoding import DecodingParams, decode_all_sessions, tune_decoding_params_on_val
 from .export_model import export_model_bundle, verify_model_scalar_inference
 from .features import GAIT_FREQS_HZ, FeatureConfig, extract_feature_matrix, get_ablation_configs
@@ -22,7 +23,7 @@ from .metrics import (
 )
 from .models import TrainedClassifier, fit_and_tune_classifier, labels_to_array
 from .preprocess import GRAVITY_STD, GRID_FS_HZ, MAX_GAP_NS, PRS_EMA_ALPHA, preprocess_session
-from .reid import DEFAULT_WIFI_MAX_AGE_S, evaluate_lobby_reid_suite
+from .reid import DEFAULT_WIFI_MAX_AGE_S, evaluate_lobby_reid_loso_suite, evaluate_lobby_reid_suite
 from .report import generate_report
 from .schema import (
     EXTERNAL_TEST_BUILDINGS,
@@ -369,18 +370,42 @@ def run_pipeline(
             hard_negative_analysis["without_hard_negatives"] = res_no_hn
             hard_negative_analysis["unavailable_reason"] = None
 
-    # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification strictly on A1 (inha_60th) test_internal
-    reid_eval_role = "test_internal"
-    reid_preds = preds_by_split_model.get(reid_eval_role, {}).get("full", {})
-    lobby_reid = evaluate_lobby_reid_suite(
-        train_sessions=by_role["train"],
-        test_sessions=by_role["test_internal"],
-        prep_by_session=prep_by_sid,
-        preds_by_session=reid_preds,
-        target_building="inha_60th",
-        primary_max_age_s=wifi_max_age_s,
-    )
-    lobby_reid["eval_split"] = reid_eval_role
+    # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification on configured target building
+    # (`bupyeong_stn` per Preregistration Amendment 2). Uses `test_internal` when present; otherwise
+    # falls back to session-level LOSO across `train` sessions of the target building (disclosed).
+    reid_test_bldg = [s for s in by_role["test_internal"] if s.building_key == LOBBY_REID_BUILDING_ID]
+    reid_train_bldg = [s for s in by_role["train"] if s.building_key == LOBBY_REID_BUILDING_ID]
+    if reid_test_bldg or len(reid_train_bldg) < 2:
+        reid_eval_role = "test_internal"
+        reid_preds = preds_by_split_model.get(reid_eval_role, {}).get("full", {})
+        lobby_reid = evaluate_lobby_reid_suite(
+            train_sessions=by_role["train"],
+            test_sessions=by_role["test_internal"],
+            prep_by_session=prep_by_sid,
+            preds_by_session=reid_preds,
+            target_building=LOBBY_REID_BUILDING_ID,
+            primary_max_age_s=wifi_max_age_s,
+        )
+        lobby_reid["eval_split"] = reid_eval_role
+        lobby_reid["detector_in_sample"] = False
+    else:
+        reid_eval_role = "train_loso"
+        _, _, loso_preds = _evaluate_split_for_model(
+            trained_models["full"],
+            decoding_by_model["full"],
+            reid_train_bldg,
+            prep_by_sid,
+            [w for w in win_by_role["train"] if w.building_key == LOBBY_REID_BUILDING_ID],
+        )
+        lobby_reid = evaluate_lobby_reid_loso_suite(
+            sessions=reid_train_bldg,
+            prep_by_session=prep_by_sid,
+            preds_by_session=loso_preds,
+            target_building=LOBBY_REID_BUILDING_ID,
+            primary_max_age_s=wifi_max_age_s,
+        )
+        lobby_reid["eval_split"] = reid_eval_role
+        lobby_reid["detector_in_sample"] = True
 
     # Export final model + Java reference vectors (from val/train windows, never touching B!)
     sample_windows = win_by_role["val"] if win_by_role["val"] else win_by_role["train"]
