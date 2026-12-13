@@ -1,0 +1,31 @@
+<resources>
+    <string name="visit_status">%1$s · %2$s 경과 · 탑승 %3$d건</string>
+    <string name="visit_elapsed">%1$s 경과 · 탑승 %2$d건</string>
+    <string name="edit_detection_area">건물/지오펜스 수정</string>
+    <string name="empty_confirmed">아직 확인된 시설이 없습니다. 감지를 시작해 탑승 확인 알림에 응답하면 이곳에 층·로비별로 누적됩니다.</string>
+    <string name="location_auto">지오펜스 백그라운드 위치 권한</string>
+    <string name="keep_raw">감지 모드 원자료 보존 (수집기와 같은 포맷, source=notification)</string>
+    <string name="optional_name">시설 이름 (비워 두면 자동 생성)</string>
+    <string name="change_ride">수정</string>
+    <string name="bg_active">항상 허용됨 (지오펜스 진입 시 자동 감지 활성)</string>
+    <string name="bg_inactive">미허용 (지오펜스 대기 — 홈의 \'지금 감지 시작\' 또는 빠른 설정 타일로 수동 시작 가능)</string>
+    <string name="missing_ride">탑승 후보를 찾을 수 없습니다.</string>
+    <string name="ride_lift">엘리베이터 후보</string>
+    <string name="ride_escalator">에스컬레이터 후보</string>
+    <string name="saved_ride">시설 기록에 저장되었습니다.</string>
+    <string name="dismissed_ride">탑승 아님으로 기록했습니다.</string>
+    <string name="handled_ride">이미 처리된 탑승 후보입니다.</string>
+    <string name="lobby_note"> · 새 승강장 후보</string>
+    <string name="auto_registered">지오펜스 활성 · 반경 %1$.0fm (%2$.4f, %3$.4f)</string>
+    <string name="auto_paused">지오펜스 대기 (백그라운드 위치 \'항상 허용\' 필요 · 수동 감지 가능)</string>
+    <string name="auto_off">위치 등록됨 · 지오펜스 꺼짐</string>
+    <string name="auto_none">지오펜스 미등록</string>
+    <string name="area_registered">지오펜스 활성 · 반경 %1$.0fm (%2$.5f, %3$.5f) · 기압보정 %4$.2f hPa/층</string>
+    <string name="area_paused">지오펜스 대기 (백그라운드 위치 \'항상 허용\' 필요 · 수동 감지 가능) · 기압보정 %1$.2f hPa/층</string>
+    <string name="area_off">지오펜스 꺼짐 · 기압보정 %1$.2f hPa/층</string>
+    <string name="enter_coords">지오펜스를 켜려면 올바른 위도·경도를 먼저 입력하세요.</string>
+    <string name="pending_visits">확인 대기 중인 탑승 후보 %1$d건</string>
+    <string name="pending_count">미확정 %1$d건</string>
+    <string name="pending_latest">최근: %1$s · %2$s (탭하여 바로 확인)</string>
+    <string name="visit_radius">자동 감지 켜짐 · 반경 %1$.0fm</string>
+</resources>

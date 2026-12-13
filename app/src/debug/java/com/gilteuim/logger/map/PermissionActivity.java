@@ -57,9 +57,9 @@ public final class PermissionActivity extends BaseActivity {
         NotificationChannel channel = manager.getNotificationChannel(RideNotifier.CH_RIDE_CONFIRM);
         boolean notifications = manager.areNotificationsEnabled() && RideNotifier.canPostNotifications(this)
                 && (channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE);
-        button(R.id.map_fine, fine, true, "위치 권한 확인");
-        button(R.id.map_bg, bg && fine, fine, fine ? "설정에서 항상 허용" : "먼저 정확한 위치를 허용하세요");
-        button(R.id.map_notifications, notifications, true, "알림 권한 확인");
+        button(R.id.map_fine, fine, true, "위치 허용하기");
+        button(R.id.map_bg, bg && fine, fine, fine ? "위치 설정 열기" : "정확한 위치를 먼저 허용해 주세요");
+        button(R.id.map_notifications, notifications, true, "알림 설정 열기");
     }
 
     private void button(int id, boolean granted, boolean enabled, String prompt) {

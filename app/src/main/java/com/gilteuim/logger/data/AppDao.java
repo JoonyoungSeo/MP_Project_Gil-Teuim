@@ -64,6 +64,8 @@ public interface AppDao {
     // v3: 감지된 탑승 후보
     @Insert long insertCandidate(RideCandidateEntity c);
     @Update void updateCandidate(RideCandidateEntity c);
+    @Query("SELECT * FROM ride_candidate WHERE notificationId=:visit AND status='pending' ORDER BY id")
+    List<RideCandidateEntity> pendingVisit(int visit);
     @Query("SELECT * FROM ride_candidate WHERE id=:id") RideCandidateEntity candidate(long id);
     @Query("SELECT * FROM ride_candidate WHERE status='pending' ORDER BY detectedWallMs DESC")
     List<RideCandidateEntity> allPendingCandidates();

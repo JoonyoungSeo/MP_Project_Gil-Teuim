@@ -83,7 +83,7 @@ public final class BuildingDialog {
                 return;
             }
             if (gfSwitch.isChecked() && !GeofenceManager.isValidCoordinates(lat, lng)) {
-                Toast.makeText(a, "지오펜스를 켜려면 올바른 위도·경도를 먼저 입력하세요.", Toast.LENGTH_LONG).show();
+                Toast.makeText(a, a.getString(R.string.enter_coords), Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -122,7 +122,8 @@ public final class BuildingDialog {
             }
             // 이름·층·로비만 바꾼 경우 기존 지오펜스 등록을 유지해 불필요한 INITIAL_TRIGGER_ENTER 재발화를 막는다.
             GeofenceManager.syncIfChanged(a, (ok, msg) -> a.runOnUiThread(() -> {
-                if (gfOn && !"지오펜스 변경 없음".equals(msg)) Toast.makeText(a, msg, Toast.LENGTH_SHORT).show();
+                if (gfOn && !"지오펜스 변경 없음".equals(msg)) Toast.makeText(a, a.getApplication() instanceof com.gilteuim.logger.detect.VisitTracker
+                        ? (ok ? "자동 감지를 켰어요." : "자동 감지 설정을 확인해 주세요.") : msg, Toast.LENGTH_SHORT).show();
             }));
             dialog.dismiss();
             if (gfOn && !GeofenceManager.hasGeofencePermissions(a)) {

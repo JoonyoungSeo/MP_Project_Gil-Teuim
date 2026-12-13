@@ -66,7 +66,7 @@ public class RideConfirmActivity extends BaseActivity {
     private void bindCandidate(long id) {
         cand = dao.candidate(id);
         if (cand == null) {
-            Toast.makeText(this, "탑승 후보를 찾을 수 없습니다.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.missing_ride), Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -77,14 +77,14 @@ public class RideConfirmActivity extends BaseActivity {
         String kst = TimeConv.kst(cand.detectedWallMs);
         String timeStr = kst.length() >= 19 ? kst.substring(5, 19).replace('T', ' ') : kst;
         ((TextView) findViewById(R.id.confirm_meta_title)).setText(
-                cand.buildingName + " · " + ("escalator".equals(cand.predictedKind) ? "에스컬레이터 후보" : "엘리베이터 후보"));
+                cand.buildingName + " · " + ("escalator".equals(cand.predictedKind) ? getString(R.string.ride_escalator) : getString(R.string.ride_lift)));
         String note = String.format(Locale.KOREA, "감지 시각 %s · 신뢰도 %d%%",
                 timeStr, (int) Math.round(cand.confidence * 100.0));
         if (cand.deltaFloors != 0) {
             note += String.format(Locale.KOREA, " · 기압 추정 %+d층", cand.deltaFloors);
         }
         if (cand.isNewLobby) {
-            note += " · 새 승강장 후보";
+            note += getString(R.string.lobby_note);
         }
         ((TextView) findViewById(R.id.confirm_meta_sub)).setText(note);
 
@@ -117,9 +117,9 @@ public class RideConfirmActivity extends BaseActivity {
                 startService(new Intent(this, DetectionService.class)
                         .setAction(DetectionService.ACTION_REFRESH_TEMPLATES));
             }
-            Toast.makeText(this, "시설 기록에 저장되었습니다.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.saved_ride), Toast.LENGTH_SHORT).show();
         } else {
-            Toast.makeText(this, "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, getString(R.string.handled_ride), Toast.LENGTH_SHORT).show();
         }
         finish();
     }
@@ -128,7 +128,7 @@ public class RideConfirmActivity extends BaseActivity {
         if (cand == null) return;
         boolean ok = FacilityManager.rejectCandidate(this, cand.id);
         RideNotifier.cancel(this, cand.notificationId);
-        Toast.makeText(this, ok ? "탑승 아님으로 기록했습니다." : "이미 처리된 탑승 후보입니다.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, ok ? getString(R.string.dismissed_ride) : getString(R.string.handled_ride), Toast.LENGTH_SHORT).show();
         finish();
     }
 }

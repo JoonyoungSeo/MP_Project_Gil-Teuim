@@ -1,0 +1,30 @@
+<resources>
+    <string name="channel_detect">탑승 감지 상태</string>
+    <string name="channel_ride_confirm">방문 후 탑승 확인</string>
+    <string name="channel_geofence_prompt">도착한 곳에서 감지 시작</string>
+    <string name="detect_notif_starting">탑승 감지를 시작하고 있어요.</string>
+    <string name="detect_stop">감지 끝내기</string>
+    <string name="detect_start_now">직접 감지하기</string>
+    <string name="detect_blocked_busy">수집이나 진단을 끝내고 다시 시작해 주세요.</string>
+    <string name="detect_card_idle">자동 감지를 켜면 이곳을 나갈 때 탑승 기록을 한 번에 알려드려요.</string>
+    <string name="ride_action_no">안 탔어요</string>
+    <string name="new_lobby_candidate">처음 이용한 승강장 같아요</string>
+    <string name="geofence_prompt_title">%1$s에서 탑승을 감지할까요?</string>
+    <string name="geofence_prompt_body">알림을 누르면 감지를 시작해요.</string>
+    <string name="geofence_section">자동 감지 범위</string>
+    <string name="geofence_lat">위도</string>
+    <string name="geofence_lng">경도</string>
+    <string name="geofence_fill_current">내 위치 사용하기</string>
+    <string name="geofence_enable">이곳에 들어오면 자동으로 감지하기</string>
+    <string name="bg_loc_title">자동 감지에 위치 권한이 필요해요</string>
+    <string name="bg_loc_msg">앱을 닫아도 들어오고 나갈 때를 알 수 있도록 위치 권한을 ‘항상 허용’으로 바꿔 주세요. 직접 감지할 때는 건너뛰어도 돼요.</string>
+    <string name="ride_confirm_title">탑승 기록 수정</string>
+    <string name="pending_section_title">확인할 탑승</string>
+    <string name="confirmed_section_title">확인한 시설</string>
+    <string name="confirm_save">저장하기</string>
+    <string name="reject_ride">안 탔어요</string>
+    <string name="new_lobby_hint">승강장 이름 (선택)</string>
+    <string name="tile_detect_idle">눌러서 감지하기</string>
+    <string name="visit_time">%1$s 감지</string>
+    <string name="visit_time_floors">%1$s · %2$s</string>
+</resources>

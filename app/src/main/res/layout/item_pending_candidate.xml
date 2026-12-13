@@ -16,7 +16,7 @@
                 android:text="@string/ride_action_yes" />
             <com.google.android.material.button.MaterialButton android:id="@+id/btn_cand_edit"
                 android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
-                android:layout_marginStart="6dp" android:text="수정"
+                android:layout_marginStart="6dp" android:text="@string/change_ride"
                 style="@style/Widget.Material3.Button.TonalButton" />
             <com.google.android.material.button.MaterialButton android:id="@+id/btn_cand_no"
                 android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
