@@ -118,6 +118,11 @@ public final class EventDecoder {
         private final long minDurNs;
         private final double[] scoreBuf = new double[1];
         private Run pending;
+        private long sessionStartNs = -1;
+        private long lastEndNs = -1;
+        private String lastLabel;
+        private double lastScore;
+        private boolean supported;
 
         public StreamingDecoder(ModelSpec.DecodingParams params) {
             this.params = params;
@@ -125,10 +130,41 @@ public final class EventDecoder {
             this.minDurNs = Math.round(params.minDurationS * 1e9);
         }
 
+        public void markSessionStart(long startNs) {
+            if (sessionStartNs < 0) sessionStartNs = startNs;
+        }
+
         /** 창 1개를 처리하고, 방금 확정 종료된 사건이 있으면 반환(없으면 null). */
         public DecodedEvent onWindow(long tStartNs, long tEndNs, double[] probs) {
             String lbl = pickLabel(probs, params, scoreBuf);
             double sc = scoreBuf[0];
+            if (!params.requirePair) return accept(tStartNs, tEndNs, lbl, sc);
+
+            long window = tEndNs - tStartNs;
+            if (window != 2_000_000_000L || tStartNs < lastEndNs) {
+                throw new IllegalArgumentException("Expected ordered 2 s windows");
+            }
+            markSessionStart(tStartNs);
+            boolean pair = tStartNs == lastEndNs && !"neither".equals(lbl) && lbl.equals(lastLabel);
+            DecodedEvent emitted = null;
+            if (pair) {
+                // 첫 창을 소급 인정하고 이후의 연속 창은 한 번씩만 점수에 포함한다.
+                if (!supported) emitted = accept(tStartNs - window, tStartNs, lbl, lastScore);
+                DecodedEvent next = accept(tStartNs, tEndNs, lbl, sc);
+                if (next != null) emitted = next;
+            } else if (pending != null && tEndNs - pending.tEndNs > maxGapNs + window) {
+                // 다음 창에서 첫 지지 창이 확정돼도 더는 병합할 수 없다.
+                emitted = pending.toEventIfValid(minDurNs);
+                pending = null;
+            }
+            supported = pair;
+            lastLabel = lbl;
+            lastEndNs = tEndNs;
+            lastScore = sc;
+            return adjusted(emitted, tEndNs);
+        }
+
+        private DecodedEvent accept(long tStartNs, long tEndNs, String lbl, double sc) {
             DecodedEvent emitted = null;
 
             if ("elevator".equals(lbl) || "escalator".equals(lbl)) {
@@ -161,14 +197,36 @@ public final class EventDecoder {
         }
 
         /** 현재 진행 중인 열린 탑승 구간의 시작 시각(없으면 -1). */
-        public long pendingStartNs() { return pending == null ? -1L : pending.tStartNs; }
+        public long pendingStartNs() {
+            if (pending == null) return -1;
+            return params.requirePair ? correctedStart(pending.tStartNs) : pending.tStartNs;
+        }
+
+        private long correctedStart(long start) {
+            return Math.max(sessionStartNs, start + params.startShiftNs);
+        }
+
+        private DecodedEvent adjusted(DecodedEvent ev, long observedThroughNs) {
+            if (ev == null || !params.requirePair) return ev;
+            long start = correctedStart(ev.tStartNs);
+            long end = Math.min(observedThroughNs, ev.tEndNs + params.endShiftNs);
+            if (end <= start) return null;
+            return new DecodedEvent(ev.kind, start, end, ev.score, ev.nWindows, ev.tConfirmNs);
+        }
 
         /** 세션 종료 시 남은 미방출 구간을 정리한다. */
         public DecodedEvent flush() {
+            return flush(lastEndNs);
+        }
+
+        /** 마지막 완성 창 뒤의 부분 구간까지 관측했다면 실제 종료 시각을 전달한다. */
+        public DecodedEvent flush(long sessionEndNs) {
+            lastLabel = null;
+            supported = false;
             if (pending == null) return null;
             DecodedEvent ev = pending.toEventIfValid(minDurNs);
             pending = null;
-            return ev;
+            return adjusted(ev, sessionEndNs);
         }
     }
 }

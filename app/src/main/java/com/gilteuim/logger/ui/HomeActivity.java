@@ -221,7 +221,9 @@ public class HomeActivity extends BaseActivity {
         if (AppState.detecting) {
             long sec = Math.max(0L, (SystemClock.elapsedRealtimeNanos() - AppState.detectStartElapsedNs) / 1_000_000_000L);
             String t = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
-            detectStatusText.setText(getString(R.string.detect_card_running,
+            detectStatusText.setText(getApplication() instanceof com.gilteuim.logger.detect.VisitTracker
+                    ? getString(R.string.visit_status, AppState.detectBuildingName, t, AppState.detectCandidates)
+                    : getString(R.string.detect_card_running,
                     AppState.detectBuildingName, t, AppState.detectWindows,
                     AppState.detectCandidates, AppState.detectLastInferMs));
             detectToggleBtn.setText(R.string.detect_stop);

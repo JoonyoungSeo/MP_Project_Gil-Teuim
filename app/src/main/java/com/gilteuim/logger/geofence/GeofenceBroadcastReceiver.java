@@ -11,6 +11,7 @@ import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.detect.DetectionService;
 import com.gilteuim.logger.detect.RideNotifier;
+import com.gilteuim.logger.detect.VisitTracker;
 import com.google.android.gms.location.Geofence;
 import com.google.android.gms.location.GeofencingEvent;
 
@@ -32,6 +33,9 @@ public class GeofenceBroadcastReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         GeofencingEvent ev = GeofencingEvent.fromIntent(intent);
         if (ev == null || ev.hasError()) {
+            if (ev != null && GeofenceManager.discardsRegistration(ev.getErrorCode())) {
+                GeofenceManager.monitoringLost(context.getApplicationContext());
+            }
             Log.w(TAG, "GeofencingEvent error: " + (ev == null ? "null" : ev.getErrorCode()));
             return;
         }
@@ -40,6 +44,18 @@ public class GeofenceBroadcastReceiver extends BroadcastReceiver {
         if (triggers == null || triggers.isEmpty()) return;
 
         final Context appCtx = context.getApplicationContext();
+        if (appCtx instanceof VisitTracker visits) {
+            if (transition != Geofence.GEOFENCE_TRANSITION_ENTER
+                    && transition != Geofence.GEOFENCE_TRANSITION_EXIT) return;
+            android.location.Location fix = ev.getTriggeringLocation();
+            long time = fix == null ? 0 : fix.getElapsedRealtimeNanos();
+            if (time <= 0) time = android.os.SystemClock.elapsedRealtimeNanos();
+            for (Geofence fence : triggers) {
+                long id = GeofenceManager.parseBuildingId(fence.getRequestId());
+                if (id > 0) visits.transition(id, transition == Geofence.GEOFENCE_TRANSITION_ENTER, time);
+            }
+            return;
+        }
         final PendingResult pr = goAsync();
         EXEC.execute(() -> {
             try {

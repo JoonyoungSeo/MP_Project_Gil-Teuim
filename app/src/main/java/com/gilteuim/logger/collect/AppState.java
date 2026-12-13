@@ -1,5 +1,7 @@
 package com.gilteuim.logger.collect;
 
+import com.gilteuim.logger.core.LabelTiming;
+
 import android.app.Activity;
 import android.app.Application;
 import android.os.Bundle;
@@ -21,10 +23,11 @@ public final class AppState {
     public static volatile long rowsTotal = 0;
     public static volatile long wifiRows = 0;
     public static volatile int scanCount = 0;
-    public static volatile int openEventCount = 0;
-    public static volatile String openEventKind = null;
-    /** 열린 이벤트의 시작 elapsed ns(수집 화면의 '진행 중' 시간 표시용). */
-    public static volatile long openEventStartNs = 0;
+    // 세션 내 선택값과 현재 라벨의 고정값을 구분한다.
+    public static int labelDelay, labelTrim;
+    public static volatile String openEventKind;
+    public static volatile LabelTiming openTiming;
+    public static volatile long markBlockedUntilNs;
     /** 마킹/되돌리기가 일어날 때마다 증가 — 화면이 진행률을 다시 계산할 신호. */
     public static volatile int marksVersion = 0;
     /** 되돌릴 수 있는 직전 마킹의 종류(없으면 null). */

@@ -9,6 +9,8 @@ import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -18,6 +20,7 @@ import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.AppState;
 import com.gilteuim.logger.collect.CollectionService;
 import com.gilteuim.logger.collect.Prefs;
+import com.gilteuim.logger.core.LabelTiming;
 import com.gilteuim.logger.core.ProgressCalc;
 import com.gilteuim.logger.core.RoutePlan;
 import com.gilteuim.logger.data.AppDao;
@@ -39,15 +42,12 @@ import java.util.concurrent.Executors;
 public class CollectActivity extends BaseActivity {
     private static final int[] KIND_BTN = {R.id.btn_k_elevator, R.id.btn_k_escalator, R.id.btn_k_stairs,
             R.id.btn_k_wait, R.id.btn_k_pass, R.id.btn_k_ordinary};
-    /** 시작 직후 실수로 바로 끝내지 않도록, 그리고 끝낸 직후 실수로 다시 시작하지 않도록 하는 최소 간격. */
-    private static final long GUARD_MS = 800;
-
     private final Handler h = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private AppDao dao;
     private TextView timer, stats, reduced, lobbyMsg, nextRec;
     private View panelIdle, panelActive, btnLobby, btnStop;
-    private MaterialButton btnEndBig, btnUndo;
+    private MaterialButton btnEndBig, btnUndo, btnTiming;
     private final MaterialButton[] kindBtn = new MaterialButton[KIND_BTN.length];
     private MaterialButton btnMovingWalk; // 경로 계획 밖 세션 전용(체크리스트 밖)
     private boolean everRan;
@@ -58,10 +58,8 @@ public class CollectActivity extends BaseActivity {
     private ProgressCalc.Result res;
     private int lastVersion = -1;
 
-    // 화면 즉시 반응용(서비스가 처리하기 전 잠깐의 낙관적 상태)
-    private String uiOpenKind;
-    private long uiOpenAtMs;
-    private long suppressUntilMs;
+    private int sentVersion = -1;
+    private long sentNs;
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -96,6 +94,8 @@ public class CollectActivity extends BaseActivity {
         nextRec = findViewById(R.id.next_rec);
         panelIdle = findViewById(R.id.panel_idle);
         panelActive = findViewById(R.id.panel_active);
+        btnTiming = findViewById(R.id.btn_timing);
+        btnTiming.setOnClickListener(v -> showTiming());
         btnEndBig = findViewById(R.id.btn_end_big);
         btnUndo = findViewById(R.id.btn_undo);
         btnLobby = findViewById(R.id.btn_lobby);
@@ -114,6 +114,7 @@ public class CollectActivity extends BaseActivity {
         btnLobby.setOnClickListener(v ->
                 startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_LOBBY_MARK)));
         btnStop.setOnClickListener(v -> confirmStop());
+        applyPanels();
     }
 
     @Override protected void onResume() { super.onResume(); h.post(refresh); }
@@ -121,45 +122,73 @@ public class CollectActivity extends BaseActivity {
     @Override protected void onDestroy() { io.shutdown(); super.onDestroy(); }
 
     // ---- 동작 ----
-    private void onKindClicked(View v, String kind) {
-        long now = SystemClock.uptimeMillis();
-        if (AppState.stopping || now < suppressUntilMs || currentOpenKind() != null) return;
-        long t = SystemClock.elapsedRealtimeNanos(); // 누른 순간의 시각을 그대로 전달
-        startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_MARK_START)
-                .putExtra(CollectionService.EXTRA_KIND, kind).putExtra(CollectionService.EXTRA_T_NS, t));
-        uiOpenKind = kind;
-        uiOpenAtMs = now;
+    private void showTiming() {
+        String session = AppState.sessionId;
+        if (session == null || AppState.openTiming != null || AppState.stopping) return;
+        View form = getLayoutInflater().inflate(R.layout.dialog_label_timing, null);
+        Spinner delay = form.findViewById(R.id.delay);
+        Spinner trim = form.findViewById(R.id.trim);
+        List<String> choices = new ArrayList<>();
+        for (int i = 0; i <= LabelTiming.MAX_SECONDS; i++) choices.add(getString(R.string.label_seconds, i));
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        delay.setAdapter(adapter);
+        trim.setAdapter(adapter);
+        delay.setSelection(AppState.labelDelay);
+        trim.setSelection(AppState.labelTrim);
+        new AlertDialog.Builder(this).setTitle(R.string.label_settings).setView(form)
+                .setPositiveButton(R.string.label_apply, (d, w) -> {
+                    if (!session.equals(AppState.sessionId) || AppState.stopping || AppState.openTiming != null) return;
+                    AppState.labelDelay = delay.getSelectedItemPosition();
+                    AppState.labelTrim = trim.getSelectedItemPosition();
+                    applyPanels();
+                }).setNegativeButton(R.string.cancel, null).show();
+    }
+
+    private boolean blocked(long now) {
+        return !AppState.collecting || AppState.stopping || now < AppState.markBlockedUntilNs
+                || (sentVersion == AppState.marksVersion && now - sentNs < LabelTiming.GUARD_NS);
+    }
+
+    private void sendMark(View v, String action, String kind, long now) {
+        sentVersion = AppState.marksVersion;
+        sentNs = now;
+        startService(new Intent(this, CollectionService.class).setAction(action)
+                .putExtra(CollectionService.EXTRA_SESSION, AppState.sessionId)
+                .putExtra(CollectionService.EXTRA_VERSION, sentVersion)
+                .putExtra(CollectionService.EXTRA_KIND, kind).putExtra(CollectionService.EXTRA_T_NS, now));
         v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
         applyPanels();
+    }
+
+    private void onKindClicked(View v, String kind) {
+        long now = SystemClock.elapsedRealtimeNanos();
+        if (blocked(now) || AppState.openTiming != null) return;
+        sendMark(v, CollectionService.ACTION_MARK_START, kind, now);
     }
 
     private void onEndClicked(View v) {
-        long now = SystemClock.uptimeMillis();
-        if (AppState.stopping || currentOpenKind() == null) return;
-        if (now - uiOpenAtMs < GUARD_MS) return; // 시작 직후 더블탭으로 바로 끝나는 실수 방지
-        long t = SystemClock.elapsedRealtimeNanos();
-        startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_MARK_END)
-                .putExtra(CollectionService.EXTRA_T_NS, t));
-        uiOpenKind = null;
-        suppressUntilMs = now + GUARD_MS;
-        v.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-        applyPanels();
+        long now = SystemClock.elapsedRealtimeNanos();
+        LabelTiming timing = AppState.openTiming;
+        if (blocked(now) || timing == null || !timing.canEnd(now)) return;
+        sendMark(v, CollectionService.ACTION_MARK_END, null, now);
     }
 
     private void onUndoClicked(View v) {
-        if (AppState.stopping || AppState.undoKind == null) return;
-        startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_UNDO_MARK));
-        uiOpenKind = null;
-        suppressUntilMs = SystemClock.uptimeMillis() + GUARD_MS;
-        v.performHapticFeedback(HapticFeedbackConstants.REJECT);
+        long now = SystemClock.elapsedRealtimeNanos();
+        if (blocked(now) || AppState.undoKind == null) return;
+        sendMark(v, CollectionService.ACTION_UNDO_MARK, null, now);
         Toast.makeText(this, R.string.undone_toast, Toast.LENGTH_SHORT).show();
-        applyPanels();
     }
 
     private void confirmStop() {
-        if (AppState.stopping) return;
-        new AlertDialog.Builder(this).setTitle(R.string.stop_confirm_title).setMessage(R.string.stop_confirm_msg)
+        String session = AppState.sessionId;
+        if (session == null || AppState.stopping) return;
+        LabelTiming timing = AppState.openTiming;
+        int message = timing != null && timing.adjusted() ? R.string.stop_adjusted : R.string.stop_confirm_msg;
+        new AlertDialog.Builder(this).setTitle(R.string.stop_confirm_title).setMessage(message)
                 .setPositiveButton(R.string.btn_stop_session, (d, w) -> {
+                    if (!session.equals(AppState.sessionId) || AppState.stopping) return;
                     // 종료가 수락되면 즉시 모든 컨트롤을 잠근다(서비스가 센서를 비우는 동안 들어온 마킹이 이벤트 경계를 깨지 않도록)
                     AppState.stopping = true;
                     startService(new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_STOP));
@@ -169,16 +198,6 @@ public class CollectActivity extends BaseActivity {
     }
 
     // ---- 화면 갱신 ----
-    private String currentOpenKind() {
-        long now = SystemClock.uptimeMillis();
-        if (now < suppressUntilMs) return null;
-        String k = AppState.openEventKind;
-        if (k != null) { uiOpenKind = null; return k; }
-        if (uiOpenKind != null && now - uiOpenAtMs < 1500) return uiOpenKind; // 서비스 처리 전 잠깐은 낙관적으로 유지
-        uiOpenKind = null;
-        return null;
-    }
-
     private void tick() {
         long sec = (SystemClock.elapsedRealtimeNanos() - AppState.startElapsedNs) / 1_000_000_000L;
         timer.setText(String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec / 60) % 60, sec % 60));
@@ -192,10 +211,6 @@ public class CollectActivity extends BaseActivity {
         }
         boolean stopping = AppState.stopping;
         btnLobby.setEnabled(!stopping);
-        btnStop.setEnabled(!stopping);
-        btnUndo.setEnabled(!stopping && AppState.undoKind != null);
-        btnUndo.setText(AppState.undoKind == null ? getString(R.string.btn_undo)
-                : getString(R.string.btn_undo_fmt, Labels.kind(this, AppState.undoKind)));
         applyPanels();
         if (stopping) nextRec.setText(R.string.stopping_msg);
         if (getSupportActionBar() != null) {
@@ -205,34 +220,43 @@ public class CollectActivity extends BaseActivity {
     }
 
     private void applyPanels() {
-        String open = currentOpenKind();
-        boolean active = open != null;
+        LabelTiming timing = AppState.openTiming;
+        long now = SystemClock.elapsedRealtimeNanos();
+        boolean active = timing != null;
+        boolean locked = blocked(now);
+        btnStop.setEnabled(AppState.collecting && !AppState.stopping && sentVersion != AppState.marksVersion);
+        btnTiming.setEnabled(!active && !locked);
+        btnTiming.setText(getString(R.string.label_current, AppState.labelDelay, AppState.labelTrim));
+        btnUndo.setEnabled(!locked && AppState.undoKind != null);
+        btnUndo.setText(active ? getString(R.string.label_cancel) : AppState.undoKind == null
+                ? getString(R.string.btn_undo) : getString(R.string.btn_undo_fmt, Labels.kind(this, AppState.undoKind)));
         panelIdle.setVisibility(active ? View.GONE : View.VISIBLE);
         panelActive.setVisibility(active ? View.VISIBLE : View.GONE);
         if (active) {
-            long startNs = AppState.openEventKind != null && AppState.openEventStartNs > 0 ? AppState.openEventStartNs : 0;
-            long sec = startNs > 0 ? (SystemClock.elapsedRealtimeNanos() - startNs) / 1_000_000_000L
-                    : (SystemClock.uptimeMillis() - uiOpenAtMs) / 1000L;
-            sec = Math.max(0, sec);
-            String el = String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
-            // 큰 "끝" + 항목·경과 시간 + 작은 안내(한 번 더 누르면 종료)
-            String top = getString(R.string.end_big);
-            String mid = getString(R.string.end_big_sub, Labels.kind(this, open), el);
-            String low = getString(R.string.end_hint);
-            android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
-            sb.append(top).setSpan(new android.text.style.RelativeSizeSpan(2.4f), 0, top.length(), 0);
-            sb.append('\n').append(mid).append('\n');
-            int lowStart = sb.length();
-            sb.append(low).setSpan(new android.text.style.RelativeSizeSpan(0.5f), lowStart, sb.length(), 0);
-            btnEndBig.setText(sb);
-            btnEndBig.setBackgroundTintList(ColorStateList.valueOf(TimelineView.kindColor(open)));
-            btnEndBig.setTextColor(0xFFFFFFFF);
+            String open = AppState.openEventKind;
+            String name = Labels.kind(this, open);
+            boolean ready = timing.canEnd(now);
+            String text;
+            if (now < timing.startNs) {
+                text = getString(R.string.label_waiting, name, timing.secondsLeft(now));
+            } else if (!ready) {
+                text = getString(R.string.label_collecting, name, timing.secondsLeft(now));
+            } else {
+                long tenths = timing.durationNs(now) / 100_000_000L;
+                text = getString(R.string.label_end, name, tenths / 10, tenths % 10);
+            }
+            btnEndBig.setEnabled(ready && !locked);
+            if (!text.contentEquals(btnEndBig.getText())) btnEndBig.setText(text);
+            int bg = ready ? TimelineView.kindColor(open)
+                    : MaterialColors.getColor(btnEndBig, com.google.android.material.R.attr.colorSecondaryContainer);
+            btnEndBig.setBackgroundTintList(ColorStateList.valueOf(bg));
+            btnEndBig.setTextColor(androidx.core.graphics.ColorUtils.calculateContrast(0xFFFFFFFF, bg) >= 4.5
+                    ? 0xFFFFFFFF : 0xFF000000);
         }
-        boolean stopping = AppState.stopping;
-        btnMovingWalk.setEnabled(!stopping);
+        btnMovingWalk.setEnabled(!locked);
         for (int i = 0; i < kindBtn.length; i++) {
             boolean na = res != null && res.isNa(i);
-            kindBtn[i].setEnabled(!stopping && !na);
+            kindBtn[i].setEnabled(!locked && !na);
         }
     }
 

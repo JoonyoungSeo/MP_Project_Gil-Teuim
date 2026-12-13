@@ -66,13 +66,12 @@ public class FacilitiesActivity extends BaseActivity {
             pendingCard.setVisibility(View.GONE);
         } else {
             pendingCard.setVisibility(View.VISIBLE);
-            pendingTitle.setText("확인 대기 중인 탑승 후보 " + pending.size() + "건");
+            pendingTitle.setText(getString(R.string.pending_visits, pending.size()));
             RideCandidateEntity latest = pending.get(0);
             String kindKr = "escalator".equals(latest.predictedKind) ? "에스컬레이터" : "엘리베이터";
-            pendingSub.setText("최근: " + latest.buildingName + " · " + kindKr + " (탭하여 바로 확인)");
+            pendingSub.setText(getString(R.string.pending_latest, latest.buildingName, kindKr));
             pendingCard.setOnClickListener(v -> {
-                Intent i = new Intent(this, RideConfirmActivity.class)
-                        .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, latest.id);
+                Intent i = RideConfirmActivity.review(this, latest);
                 startActivity(i);
             });
         }
@@ -94,21 +93,25 @@ public class FacilitiesActivity extends BaseActivity {
             h.counts.setText(getString(R.string.facility_counts_fmt, evCount, esCount));
             if (pendCount > 0) {
                 h.pending.setVisibility(View.VISIBLE);
-                h.pending.setText("미확정 " + pendCount + "건");
+                h.pending.setText(getString(R.string.pending_count, pendCount));
             } else {
                 h.pending.setVisibility(View.GONE);
             }
             boolean validCoords = com.gilteuim.logger.geofence.GeofenceManager.isValidCoordinates(b.latitude, b.longitude);
             boolean gfPerm = com.gilteuim.logger.geofence.GeofenceManager.hasGeofencePermissions(FacilitiesActivity.this);
-            if (b.geofenceEnabled && validCoords && gfPerm) {
-                h.geofence.setText(String.format(Locale.US, "지오펜스 활성 · 반경 %.0fm (%.4f, %.4f)",
+            if (getApplication() instanceof com.gilteuim.logger.detect.VisitTracker) {
+                h.geofence.setText(b.geofenceEnabled && validCoords
+                        ? (gfPerm ? getString(R.string.visit_radius, b.geofenceRadiusM) : getString(R.string.auto_paused))
+                        : getString(R.string.auto_off));
+            } else if (b.geofenceEnabled && validCoords && gfPerm) {
+                h.geofence.setText(String.format(Locale.US, getString(R.string.auto_registered),
                         b.geofenceRadiusM, b.latitude, b.longitude));
             } else if (b.geofenceEnabled && validCoords) {
-                h.geofence.setText("지오펜스 대기 (백그라운드 위치 '항상 허용' 필요 · 수동 감지 가능)");
+                h.geofence.setText(getString(R.string.auto_paused));
             } else if (validCoords) {
-                h.geofence.setText("위치 등록됨 · 지오펜스 꺼짐");
+                h.geofence.setText(getString(R.string.auto_off));
             } else {
-                h.geofence.setText("지오펜스 미등록");
+                h.geofence.setText(getString(R.string.auto_none));
             }
             h.itemView.setOnClickListener(v -> startActivity(
                     new Intent(FacilitiesActivity.this, BuildingDetailActivity.class)

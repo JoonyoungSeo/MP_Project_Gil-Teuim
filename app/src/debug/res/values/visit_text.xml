@@ -1,0 +1,24 @@
+<resources>
+    <string name="edit_detection_area">감지 범위 수정</string>
+    <string name="empty_confirmed">탑승을 확인하면 여기에 층과 승강장별로 시설이 표시돼요.</string>
+    <string name="location_auto">자동 감지 위치 권한</string>
+    <string name="keep_raw">탑승을 감지할 때 센서 기록도 저장하기</string>
+    <string name="optional_name">시설 이름 (선택)</string>
+    <string name="change_ride">수정하기</string>
+    <string name="bg_active">항상 허용했어요.</string>
+    <string name="bg_inactive">자동 감지를 쓰려면 위치 권한을 ‘항상 허용’으로 바꿔 주세요. 직접 감지는 지금도 할 수 있어요.</string>
+    <string name="missing_ride">탑승 기록을 찾지 못했어요.</string>
+    <string name="ride_lift">엘리베이터</string>
+    <string name="ride_escalator">에스컬레이터</string>
+    <string name="saved_ride">탑승 기록을 저장했어요.</string>
+    <string name="dismissed_ride">타지 않았다고 기록했어요.</string>
+    <string name="handled_ride">이미 답한 기록이에요.</string>
+    <string name="lobby_note"> · 처음 이용한 승강장 같아요</string>
+    <string name="auto_paused">위치 권한을 ‘항상 허용’으로 바꾸면 자동으로 감지해요.</string>
+    <string name="auto_off">자동 감지 꺼짐</string>
+    <string name="auto_none">자동 감지 꺼짐</string>
+    <string name="enter_coords">자동 감지를 켜려면 먼저 위치를 입력해 주세요.</string>
+    <string name="pending_visits">확인할 탑승 %1$d건</string>
+    <string name="pending_count">확인할 탑승 %1$d건</string>
+    <string name="pending_latest">%1$s · %2$s 기록 확인하기</string>
+</resources>

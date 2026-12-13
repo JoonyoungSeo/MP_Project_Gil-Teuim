@@ -29,6 +29,9 @@ public final class RideNotifier {
     public static final String CH_RIDE_CONFIRM = "ride_confirm";
     public static final String CH_GEOFENCE_PROMPT = "geofence_prompt";
 
+    // Visit IDs are unique across the installation and outside the legacy notification ranges.
+    public static final int FIRST_VISIT_ID = 100_000;
+
     private RideNotifier() {}
 
     public static void ensureChannels(Context ctx) {
@@ -149,6 +152,8 @@ public final class RideNotifier {
 
     public static void cancel(Context ctx, int notifId) {
         if (notifId == 0) return;
+        if (ctx.getApplicationContext() instanceof VisitTracker && notifId >= FIRST_VISIT_ID
+                && !com.gilteuim.logger.data.AppDatabase.get(ctx).dao().pendingVisit(notifId).isEmpty()) return;
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) nm.cancel(notifId);
     }

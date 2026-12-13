@@ -1,0 +1,112 @@
+<resources>
+    <color name="review_surface">#FFFFFF</color>
+    <color name="review_top">#DBE9FF</color>
+    <color name="review_bottom">#F1F5FC</color>
+    <color name="review_ink">#172335</color>
+    <color name="review_mute">#57687D</color>
+    <color name="review_line">#DFE6F0</color>
+    <color name="review_soft">#F1F5FA</color>
+    <color name="review_blue">#125AC7</color>
+    <color name="review_tint">#EAF2FF</color>
+    <color name="review_solid">#1961D2</color>
+    <color name="review_disabled">#7A8797</color>
+    <style name="ReviewText" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:textColor">@color/review_mute</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:letterSpacing">-0.015</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+        <item name="android:breakStrategy">balanced</item>
+    </style>
+    <style name="ReviewHeading" parent="ReviewText">
+        <item name="android:textColor">@color/review_ink</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="ReviewAction" parent="Widget.Material3.Button.TextButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/review_action</item>
+        <item name="iconTint">@color/review_action</item>
+        <item name="iconSize">18dp</item>
+        <item name="iconPadding">6dp</item>
+        <item name="rippleColor">@color/review_line</item>
+    </style>
+    <style name="ReviewChoice" parent="Widget.Material3.Button">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">56dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:paddingVertical">12dp</item>
+        <item name="android:textSize">17sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/review_blue</item>
+        <item name="backgroundTint">@color/review_tint</item>
+        <item name="cornerRadius">28dp</item>
+        <item name="rippleColor">@color/review_line</item>
+    </style>
+    <style name="ReviewPill" parent="Widget.Material3.Button">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:checkable">true</item>
+        <item name="android:saveEnabled">false</item>
+        <item name="android:minHeight">50dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:insetTop">3dp</item>
+        <item name="android:insetBottom">3dp</item>
+        <item name="android:paddingHorizontal">6dp</item>
+        <item name="android:paddingVertical">9dp</item>
+        <item name="android:letterSpacing">-0.02</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/review_pill_text</item>
+        <item name="backgroundTint">@color/review_pill</item>
+        <item name="iconTint">@color/review_pill_icon</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">5dp</item>
+        <item name="iconSize">18dp</item>
+        <item name="cornerRadius">28dp</item>
+    </style>
+    <string name="review_close">닫기</string>
+    <string name="review_yes">네, 탔어요</string>
+    <string name="review_no">안 탔어요</string>
+    <string name="review_unsure">잘 모르겠어요</string>
+    <string name="review_skip">보류</string>
+    <string name="review_edit">탑승 정보 수정하기</string>
+    <string name="review_detail">상세 수정</string>
+    <string name="review_question">%1$s 타셨나요?</string>
+    <string name="review_at">%1$s · %2$d건</string>
+    <string name="review_prompt">어떻게 이동하셨나요?</string>
+    <string name="review_guide">시간별로 골라 주세요. 보류하거나 선택하지 않은 기록은 나중에 확인할 수 있어요.</string>
+    <string name="review_guess">%1$s로 감지</string>
+    <string name="review_changed">수정한 정보가 있어요</string>
+    <string name="review_kept">시설 기록에서 나중에 확인할 수 있어요.</string>
+    <string name="review_saved">선택한 답을 저장했어요.</string>
+    <string name="review_error">저장하지 못한 기록이 있어요. 다시 확인해 주세요.</string>
+    <string name="review_edit_heading">탑승 정보를 알려주세요</string>
+    <string name="review_edit_hint">이용한 수단을 골라 주세요. 층과 시설 이름은 비워 둬도 돼요.</string>
+    <string name="review_apply">목록에 적용하기</string>
+    <string name="review_mode">이용한 수단</string>
+    <string name="review_adjust">수정한 기록 저장하기</string>
+    <string name="review_discard">선택한 답을 지울까요?</string>
+    <string name="review_discard_note">지금 닫으면 저장하지 않은 답만 사라져요. 탑승 기록은 나중에 다시 확인할 수 있어요.</string>
+    <string name="review_continue">계속 확인하기</string>
+    <style name="ReviewField" parent="Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">16dp</item>
+        <item name="boxCornerRadiusTopStart">14dp</item>
+        <item name="boxCornerRadiusTopEnd">14dp</item>
+        <item name="boxCornerRadiusBottomStart">14dp</item>
+        <item name="boxCornerRadiusBottomEnd">14dp</item>
+        <item name="boxStrokeColor">@color/review_blue</item>
+    </style>
+</resources>

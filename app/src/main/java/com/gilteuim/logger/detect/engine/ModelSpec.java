@@ -9,7 +9,7 @@ import java.util.List;
 /**
  * 분석 파이프라인({@code analysis/export_model.py}, schema_version=2)이 내보낸
  * 모델 JSON(로지스틱 회귀 및 선택적 GBM)을 읽어 그대로 추론하는 순수 Java 엔진.
- * 최종 확정 모델이 나오면 {@code assets/model_export.json} 파일만 교체하면 된다.
+ * 전용 디코더를 요구하는 모델은 별도 설정 없이 로드할 수 없다.
  */
 public final class ModelSpec {
     public static final class DecodingParams {
@@ -17,9 +17,21 @@ public final class ModelSpec {
         public final double probThresholdEscalator;
         public final double minDurationS;
         public final double maxMergeGapS;
+        public final boolean requirePair;
+        public final long startShiftNs;
+        public final long endShiftNs;
 
         public DecodingParams(double probThresholdElevator, double probThresholdEscalator,
                               double minDurationS, double maxMergeGapS) {
+            this(probThresholdElevator, probThresholdEscalator, minDurationS, maxMergeGapS, false, 0, 0);
+        }
+
+        private DecodingParams(double probThresholdElevator, double probThresholdEscalator,
+                               double minDurationS, double maxMergeGapS, boolean requirePair,
+                               long startShiftNs, long endShiftNs) {
+            this.requirePair = requirePair;
+            this.startShiftNs = startShiftNs;
+            this.endShiftNs = endShiftNs;
             this.probThresholdElevator = probThresholdElevator;
             this.probThresholdEscalator = probThresholdEscalator;
             this.minDurationS = minDurationS;
@@ -126,7 +138,14 @@ public final class ModelSpec {
     }
 
     public static ModelSpec fromJson(String json) throws JSONException {
+        return fromJson(json, null);
+    }
+
+    public static ModelSpec fromJson(String json, String decoderJson) throws JSONException {
         JSONObject o = new JSONObject(json);
+        if (o.optBoolean("requires_custom_decoder", false) != (decoderJson != null)) {
+            throw new JSONException("Model and decoder assets must be paired");
+        }
         int schemaVersion = o.optInt("schema_version", 2);
         String freezeHash = o.optString("freeze_hash", "");
         String modelName = o.optString("model_name", "full");
@@ -221,6 +240,30 @@ public final class ModelSpec {
                 dec.optDouble("prob_threshold_escalator", 0.50),
                 dec.optDouble("min_duration_s", 4.0),
                 dec.optDouble("max_merge_gap_s", 2.0));
+
+        if (decoderJson != null) {
+            JSONObject c = new JSONObject(decoderJson);
+            double threshold = c.getDouble("threshold");
+            long endShift = c.getLong("end_shift_ns");
+            // 두 창을 기다리는 동안 이전 탑승의 양의 종료 보정 시간도 관측된다.
+            if (o.getInt("schema_version") != 2 || isDummy || !"logreg".equals(classifierType)
+                    || !"softmax".equals(probLink) || gridFsHz != 100 || windowS != 2 || strideS != 2
+                    || !java.util.Arrays.equals(classes, new String[]{"neither", "elevator", "escalator"})
+                    || !java.util.Arrays.equals(fittedClasses, new int[]{0, 1, 2})
+                    || !"custom".equals(c.getString("mode")) || c.getBoolean("smooth")
+                    || !c.getBoolean("suppress") || !c.getBoolean("adjust")
+                    || threshold != c.getDouble("release") || !(threshold > 0 && threshold <= 1)
+                    || threshold != dec.getDouble("prob_threshold_elevator")
+                    || threshold != dec.getDouble("prob_threshold_escalator")
+                    || c.getDouble("min_s") != dec.getDouble("min_duration_s")
+                    || c.getDouble("gap_s") != dec.getDouble("max_merge_gap_s")
+                    || decoding.minDurationS < 4 || decoding.maxMergeGapS < 0
+                    || c.getLong("start_shift_ns") > 0 || endShift < 0 || endShift > 2_000_000_000L) {
+                throw new JSONException("Unsupported or inconsistent ride decoder configuration");
+            }
+            decoding = new DecodingParams(threshold, threshold, decoding.minDurationS,
+                    decoding.maxMergeGapS, true, c.getLong("start_shift_ns"), endShift);
+        }
 
         return new ModelSpec(
                 schemaVersion, freezeHash, modelName, classifierType, isDummy,

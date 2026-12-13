@@ -102,7 +102,11 @@ public class DetectionService extends Service {
 
     private boolean foregroundStarted;
     private boolean wakeLockUsed;
-    private boolean stopping;
+    private volatile boolean stopping;
+    private VisitTracker visits;
+    private int visitId;
+    // A Stop can arrive after an EXIT or idle timeout has already started draining samples.
+    private boolean explicitStop;
     private boolean saveRaw;
     private String trigger = "manual";
     private long latencyUs;
@@ -148,11 +152,16 @@ public class DetectionService extends Service {
     @Nullable @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (getApplication() instanceof VisitTracker tracker) visits = tracker;
         String a = intent == null ? null : intent.getAction();
         if (ACTION_START.equals(a)) {
+            if (visits != null && !visits.currentRequest(intent)) {
+                if (!AppState.detecting && !stopping) stopSelf(startId);
+                return START_NOT_STICKY;
+            }
             if (!AppState.detecting && !stopping) {
                 startDetection(intent);
-            } else if ("geofence".equals(intent.getStringExtra(EXTRA_TRIGGER))) {
+            } else if (visits == null && "geofence".equals(intent.getStringExtra(EXTRA_TRIGGER))) {
                 long bId = intent.getLongExtra(EXTRA_BUILDING_ID, -1L);
                 if (bId > 0 && (building == null || bId != building.id)) {
                     synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.add(bId); }
@@ -169,6 +178,7 @@ public class DetectionService extends Service {
         } else if (ACTION_STOP.equals(a)) {
             String reason = intent.getStringExtra(EXTRA_STOP_REASON);
             if (!"geofence_exit".equals(reason)) {
+                explicitStop = true;
                 allowGeofenceHandoff = false;
                 synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.clear(); }
             }
@@ -181,6 +191,7 @@ public class DetectionService extends Service {
     }
 
     private void startDetection(Intent in) {
+        explicitStop = false;
         Context c = getApplicationContext();
         // 수집 또는 진단이 실행 중이면 충돌 방지를 위해 시작하지 않음
         if (AppState.collecting || com.gilteuim.logger.diag.DiagState.running) {
@@ -191,7 +202,7 @@ public class DetectionService extends Service {
         dao = AppDatabase.get(c).dao();
         long bId = in.getLongExtra(EXTRA_BUILDING_ID, Prefs.sp(c).getLong(Prefs.K_LAST_BUILDING, -1));
         building = bId > 0 ? dao.building(bId) : null;
-        if (building == null) {
+        if (building == null && (visits == null || bId <= 0)) {
             List<BuildingEntity> all = dao.buildings();
             if (!all.isEmpty()) building = all.get(0);
         }
@@ -233,7 +244,7 @@ public class DetectionService extends Service {
             model = ModelLoader.load(c);
         } catch (Exception e) {
             Log.e(TAG, "Model load failed", e);
-            AppState.detectStatusMsg = "모델 로드 실패: " + e.getMessage();
+            AppState.detectStatusMsg = visits != null ? "탑승 감지를 시작하지 못했어요." : "모델 로드 실패: " + e.getMessage();
             stopAll();
             return;
         }
@@ -245,6 +256,9 @@ public class DetectionService extends Service {
         saveRaw = Prefs.detectSaveRaw(c);
         latencyUs = Prefs.latencyUs(c);
         startElapsedNs = SystemClock.elapsedRealtimeNanos();
+        if (visits != null) {
+            visitId = visits.begin(building.id, () -> finishDetection("geofence_exit", false));
+        }
         synchronized (detectorLock) {
             detector = new RealTimeDetector(model);
             detector.setBuildingContext(building.hpaPerFloor, startFloor, floorLabels, templates);
@@ -332,15 +346,14 @@ public class DetectionService extends Service {
         if (stopping) return;
         RealTimeDetector.WindowResult res;
         synchronized (detectorLock) {
-            if (detector == null) return;
+            if (detector == null || stopping) return;
             res = detector.onSensorSample(sensorIdx, tEventNs, tRecvNs, v0, v1, v2, v3);
+            // Enqueue before the stop barrier so the tail can never overtake a completed window.
+            if (res != null && res.finalizedCandidate != null) handleCandidateAsync(res.finalizedCandidate);
         }
         if (res != null) {
             if (res.inferenceMs > 500.0) {
                 Log.w(TAG, String.format(Locale.US, "Slow inference: %.2f ms (budget 2000 ms)", res.inferenceMs));
-            }
-            if (res.finalizedCandidate != null) {
-                handleCandidateAsync(res.finalizedCandidate);
             }
         }
     }
@@ -383,9 +396,12 @@ public class DetectionService extends Service {
         e.magMedian = FacilityManager.finiteOrNull(rc.magMedian);
         e.magIqr = FacilityManager.finiteOrNull(rc.magIqr);
         e.deltaPressureHpa = FacilityManager.finiteOrNull(rc.deltaPressureHpa);
+        e.notificationId = visitId;
         e.id = dao.insertCandidate(e);
-        e.notificationId = RideNotifier.notificationIdFor(e.id);
-        dao.updateCandidate(e);
+        if (visits == null) {
+            e.notificationId = RideNotifier.notificationIdFor(e.id);
+            dao.updateCandidate(e);
+        }
 
         candidateCount++;
         AppState.detectCandidates = candidateCount;
@@ -393,7 +409,7 @@ public class DetectionService extends Service {
                 "RideCandidate #%d: kind=%s conf=%.2f floors=%s->%s (d=%d) lobby=%s new=%b aps=%d",
                 e.id, e.predictedKind, e.confidence, e.fromFloor, e.toFloor,
                 e.deltaFloors, e.lobbyName, e.isNewLobby, rc.freshTopAps.size()));
-        RideNotifier.showRideConfirmation(getApplicationContext(), e);
+        if (visits == null) RideNotifier.showRideConfirmation(getApplicationContext(), e);
     }
 
     private void refreshTemplatesAsync() {
@@ -415,23 +431,24 @@ public class DetectionService extends Service {
 
     private synchronized void finishDetection(String reason, boolean sync) {
         if (!AppState.detecting || stopping) return;
-        stopping = true;
+        synchronized (detectorLock) { stopping = true; }
         AppState.detectStopping = true;
         Runnable work = () -> {
             doFinish(reason);
             main.post(this::stopAll);
         };
-        if (sync) work.run(); else worker.execute(work);
+        if (sync && visits == null) work.run();
+        else worker.execute(work);
     }
 
     private void doFinish(String reason) {
-        long endNs = SystemClock.elapsedRealtimeNanos();
         if (wifi != null) runOnMainAndWait(() -> wifi.stop());
         if (recorder != null) recorder.stop();
 
+        long endNs = SystemClock.elapsedRealtimeNanos();
         RealTimeDetector.RideCandidate tail = null;
         synchronized (detectorLock) {
-            if (detector != null) tail = detector.flush();
+            if (detector != null) tail = visits == null ? detector.flush() : detector.flush(endNs);
         }
         if (tail != null) {
             persistAndNotifyCandidate(building, rawSession != null ? rawSession.sessionId : "", tail);
@@ -483,6 +500,17 @@ public class DetectionService extends Service {
         rawSession = null;
         rawFiles = null;
         synchronized (detectorLock) { detector = null; }
+
+        if (visits != null && visitId != 0) {
+            Intent next = visits.sessionFinished(visitId, explicitStop);
+            visitId = 0;
+            recorder = null;
+            wifi = null;
+            if (next != null && !worker.isShutdown()) {
+                startDetection(next);
+                return;
+            }
+        }
 
         long nextBldgId = -1L;
         if (allowGeofenceHandoff) {
@@ -552,7 +580,8 @@ public class DetectionService extends Service {
         long sec = Math.max(0L, (SystemClock.elapsedRealtimeNanos() - startElapsedNs) / 1_000_000_000L);
         String t = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60);
         String bName = building == null ? "" : building.name;
-        String text = getString(R.string.detect_notif_text, bName, t, candidateCount, AppState.detectLastInferMs);
+        String text = visits != null ? getString(R.string.visit_elapsed, t, candidateCount)
+                : getString(R.string.detect_notif_text, bName, t, candidateCount, AppState.detectLastInferMs);
         return baseNotif(text).build();
     }
 

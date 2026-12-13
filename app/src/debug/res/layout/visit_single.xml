@@ -1,0 +1,40 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:fillViewport="true" android:background="@drawable/visit_backdrop">
+    <androidx.constraintlayout.widget.ConstraintLayout android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingHorizontal="20dp" android:paddingVertical="32dp">
+        <FrameLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            app:layout_constraintWidth_max="460dp" app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toBottomOf="parent" app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toEndOf="parent">
+            <com.google.android.material.card.MaterialCardView android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="44dp"
+                app:cardCornerRadius="32dp" app:cardElevation="3dp" app:strokeWidth="0dp"
+                app:cardBackgroundColor="@color/review_surface">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:paddingHorizontal="22dp" android:paddingTop="60dp" android:paddingBottom="16dp"
+                    android:gravity="center_horizontal" android:orientation="vertical">
+                    <TextView android:id="@+id/visit_station" style="@style/ReviewHeading" android:gravity="center" android:textSize="20sp" />
+                    <TextView android:id="@+id/visit_meta" style="@style/ReviewText" android:gravity="center" android:layout_marginTop="4dp" />
+                    <TextView android:id="@+id/visit_question" style="@style/ReviewHeading" android:gravity="center"
+                        android:layout_marginTop="30dp" android:layout_marginBottom="26dp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/visit_yes" style="@style/ReviewChoice"
+                        android:text="@string/review_yes" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/visit_no" style="@style/ReviewChoice"
+                        android:layout_marginTop="10dp" android:text="@string/review_no" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/visit_later" style="@style/ReviewChoice"
+                        android:layout_marginTop="10dp" android:text="@string/review_unsure" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/visit_edit" style="@style/ReviewAction"
+                        android:layout_marginTop="12dp" android:text="@string/review_edit" android:textColor="@color/review_mute"
+                        app:icon="@drawable/visit_edit" app:iconTint="@color/review_mute" />
+                </LinearLayout>
+                <ImageButton android:id="@+id/visit_close" android:layout_width="48dp" android:layout_height="48dp"
+                    android:layout_gravity="top|end" android:layout_margin="8dp" android:contentDescription="@string/review_close"
+                    android:background="?attr/selectableItemBackgroundBorderless" android:src="@drawable/visit_cross" app:tint="@color/review_mute"/>
+            </com.google.android.material.card.MaterialCardView>
+            <ImageView android:id="@+id/visit_icon" android:layout_width="88dp" android:layout_height="88dp"
+                android:layout_gravity="center_horizontal" android:elevation="4dp" android:importantForAccessibility="no"
+                android:padding="19dp" android:background="@drawable/visit_disc" />
+        </FrameLayout>
+    </androidx.constraintlayout.widget.ConstraintLayout>
+</ScrollView>

@@ -1,0 +1,6 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/visit_modes"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:baselineAligned="false">
+    <com.google.android.material.button.MaterialButton android:id="@+id/visit_lift" style="@style/ReviewPill" android:text="@string/kind_elevator" />
+    <com.google.android.material.button.MaterialButton android:id="@+id/visit_escalator" style="@style/ReviewPill"
+        android:layout_marginStart="8dp" android:text="@string/kind_escalator" />
+</LinearLayout>

@@ -1,0 +1,13 @@
+<resources>
+    <color name="review_surface">#1B2331</color>
+    <color name="review_top">#101E35</color>
+    <color name="review_bottom">#0D131F</color>
+    <color name="review_ink">#F4F7FE</color>
+    <color name="review_mute">#B4C2D7</color>
+    <color name="review_line">#354257</color>
+    <color name="review_soft">#283447</color>
+    <color name="review_blue">#A3C9FF</color>
+    <color name="review_tint">#233C60</color>
+    <color name="review_solid">#2261C3</color>
+    <color name="review_disabled">#95A3BA</color>
+</resources>

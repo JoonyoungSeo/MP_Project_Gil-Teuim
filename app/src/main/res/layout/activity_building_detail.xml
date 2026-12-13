@@ -29,7 +29,7 @@
                             android:text="@string/detect_start_now" />
                         <com.google.android.material.button.MaterialButton android:id="@+id/btn_detail_edit_bldg"
                             android:layout_width="wrap_content" android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp" android:text="건물/지오펜스 수정"
+                            android:layout_marginStart="8dp" android:text="@string/edit_detection_area"
                             style="@style/Widget.Material3.Button.TonalButton" />
                     </LinearLayout>
                 </LinearLayout>
@@ -47,7 +47,7 @@
                 android:textAppearance="?attr/textAppearanceTitleMedium" />
             <TextView android:id="@+id/empty_facilities" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:layout_marginTop="8dp"
-                android:text="아직 확인된 시설이 없습니다. 감지를 시작해 탑승 확인 알림에 응답하면 이곳에 층·로비별로 누적됩니다."
+                android:text="@string/empty_confirmed"
                 android:textAppearance="?attr/textAppearanceBodyMedium" android:visibility="gone" />
             <LinearLayout android:id="@+id/container_facilities" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="8dp" />

@@ -71,7 +71,7 @@
 
             <com.google.android.material.textfield.TextInputLayout android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:layout_marginTop="12dp"
-                android:hint="시설 이름 (비워 두면 자동 생성)"
+                android:hint="@string/optional_name"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/confirm_facility_name" android:layout_width="match_parent"

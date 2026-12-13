@@ -92,8 +92,10 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         @Override public void run() {
             if (!visible) return;
             long current = AppState.detecting ? AppState.detectBuildingId : -1;
-            if (active != current || stopping != AppState.detectStopping
+            boolean monitoring = GeofenceManager.isMonitoringActive();
+            if (registered != monitoring || active != current || stopping != AppState.detectStopping
                     || foreground != AppState.detectForegroundStarted) {
+                registered = monitoring;
                 foreground = AppState.detectForegroundStarted;
                 active = current;
                 stopping = AppState.detectStopping;
@@ -149,7 +151,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                 boolean dummy = ModelLoader.load(app).isDummyModel;
                 runOnUiThread(() -> findViewById(R.id.map_trial).setVisibility(dummy ? View.VISIBLE : View.GONE));
             } catch (Exception e) {
-                runOnUiThread(() -> ((TextView) findViewById(R.id.map_trial)).setText("모델 오류"));
+                runOnUiThread(() -> findViewById(R.id.map_trial).setVisibility(View.VISIBLE));
             }
         });
     }
@@ -192,7 +194,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         locate.setOnClickListener(v -> locate());
         status.setOnClickListener(v -> permissions());
         findViewById(R.id.map_menu).setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("길트임").setItems(new String[]{"시설 기록 · 미확정 탑승", "권한 설정", "수집 체크리스트", "기존 홈 · 수집 및 설정"},
+                .setTitle("길트임").setItems(new String[]{"시설 기록과 탑승 확인", "권한 설정", "수집 체크리스트", "고급 설정과 수집"},
                         (dialog, which) -> startActivity(new Intent(this, switch (which) {
                             case 0 -> FacilitiesActivity.class;
                             case 1 -> PermissionActivity.class;
@@ -319,8 +321,8 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         io.execute(() -> GeofenceManager.syncIfChanged(getApplicationContext(), (ok, message) ->
                 runOnUiThread(() -> {
                     if (isDestroyed() || request != syncGeneration) return;
-                    registered = ok && GeofenceManager.hasGeofencePermissions(this);
-                    if (!ok && visible && GeofenceManager.hasGeofencePermissions(this)) toast(message);
+                    registered = ok && GeofenceManager.isMonitoringActive();
+                    if (!ok && visible && GeofenceManager.hasGeofencePermissions(this)) toast("자동 감지를 켜지 못했어요. 위치 설정을 확인해 주세요.");
                     if (visible) render();
                 })));
     }
@@ -335,7 +337,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                 snapshot = data;
                 if (selected > 0 && snapshot.find(selected) == null) {
                     selected = candidate = -1;
-                    toast("건물을 찾지 못했습니다.");
+                    toast("이곳을 찾지 못했어요.");
                 }
                 render();
                 if (focusSelection && draft == null) {
@@ -364,7 +366,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         top.setVisibility(draft == null ? View.VISIBLE : View.GONE);
         positionButtons();
         if (draft != null) {
-            card.header(editingId > 0 ? "반경 편집" : "건물 추가", "취소", this::cancelEdit, true);
+            card.header(editingId > 0 ? "감지 범위 수정" : "건물 추가", "취소", this::cancelEdit, true);
             preview();
             return;
         }
@@ -375,11 +377,12 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         Place detail = snapshot.find(selected);
         List<Pin> pins = new ArrayList<>();
         List<Place> matches = new ArrayList<>();
-        boolean waiting = false, approximate = false;
+        boolean waiting = false, approximate = false, configured = false;
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
             if (p.monitored(monitoring)) waiting = true;
+            configured |= p.building.geofenceEnabled;
             // Direct ride links may still open historical buildings by ID.
             if (p != detail && (!p.browsable(active)
                     || !p.matches(query.getText().toString(), filter, state))) continue;
@@ -392,17 +395,15 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                     case OFF -> R.color.map_off;
                 });
                 approximate |= p.approximate();
-                String counts = p == detail
-                        ? "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators
-                        : "EV " + p.counts.elevators + " · ES " + p.counts.escalators;
+                String counts = "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators;
                 pins.add(new Pin(b.id, p.position(), MapState.radius(b.geofenceRadiusM), color, b.name, counts));
             }
         }
         status.setText(switch (MapState.banner(active > 0, foreground, waiting)) {
-            case VISIBLE_ONLY -> "화면에서 감지 중 · 백그라운드 꺼짐";
-            case VISIBLE_AND_WATCHING -> "화면에서 감지 중 · 자동 감시 대기";
-            case ON -> "● 백그라운드 감지 켜짐";
-            case OFF -> "○ 백그라운드 감지 꺼짐";
+            case VISIBLE_ONLY -> "앱을 보는 동안 감지 중";
+            case VISIBLE_AND_WATCHING -> "앱에서 감지 중 · 자동 감지 대기";
+            case ON -> active > 0 ? "탑승 감지 중" : "자동 감지 대기 중";
+            case OFF -> configured ? "자동 감지 설정 확인" : "자동 감지 꺼짐 · 설정";
         });
         if (BuildConfig.USE_GOOGLE_MAPS) credit.setVisibility(approximate ? View.VISIBLE : View.GONE);
         map.render(pins, selected);
@@ -485,14 +486,14 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     }
 
     void addAtCenter() {
-        if (!map.ready()) { toast("지도가 준비된 후 다시 시도하세요."); return; }
+        if (!map.ready()) { toast("지도를 불러온 뒤 다시 시도해 주세요."); return; }
         beginEdit(null, behavior.getState() == STATE_EXPANDED ? map.cameraCenter(canvas.getHeight())
                 : map.at(centerY(behavior.getState() == STATE_HALF_EXPANDED)));
     }
 
     void edit(Place p) {
         BuildingEntity b = p.building;
-        if (!p.located() && !map.ready()) { toast("지도가 준비된 후 다시 시도하세요."); return; }
+        if (!p.located() && !map.ready()) { toast("지도를 불러온 뒤 다시 시도해 주세요."); return; }
         beginEdit(b, p.located() ? p.position() : map.at(centerY(true)));
     }
 
@@ -544,9 +545,9 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     private void save() {
         if (saving || draft == null) return;
         String text = name.getText().toString().trim();
-        if (text.isEmpty()) { name.setError("건물 이름을 입력하세요."); return; }
+        if (text.isEmpty()) { name.setError("이름을 입력해 주세요."); return; }
         if (!GeofenceManager.isValidCoordinates(draft.lat(), draft.lon())) {
-            toast("좌표 범위가 올바르지 않습니다.");
+            toast("지도에서 위치를 다시 골라 주세요.");
             return;
         }
         hideKeyboard();
@@ -576,7 +577,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                             || !com.gilteuim.logger.detect.RideNotifier.canPostNotifications(this))) permissions();
                 });
             } catch (RuntimeException e) {
-                runOnUiThread(() -> { saving = false; toast("건물을 저장하지 못했습니다."); });
+                runOnUiThread(() -> { saving = false; toast("저장하지 못했어요. 다시 시도해 주세요."); });
             }
         });
     }
@@ -603,14 +604,15 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         field.setPadding(dp(24), dp(12), dp(24), 0);
         field.addView(floor);
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                .setTitle("탑승 감지 시작")
+                .setTitle("탑승을 감지할까요?")
+                .setMessage("직접 시작한 감지는 끝낼 때 탑승 기록을 모아서 알려드려요. 자동 감지 중인 곳에서는 나갈 때 알려드려요.")
                 .setView(field)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(fine ? "감지 시작" : "센서만 사용", (d, which) ->
                         startManual(id, MapState.ManualStart.from(floor.getText().toString(), fine)));
         if (!fine) {
-            dialog.setMessage("정확한 위치 없이도 이 화면에서 센서로 감지할 수 있습니다. "
-                    + "Wi-Fi와 자동 감지는 사용할 수 없으며 앱을 벗어나면 감지가 중단될 수 있습니다.")
+            dialog.setMessage("위치 권한 없이도 휴대폰 센서로 감지할 수 있어요. "
+                    + "Wi-Fi와 자동 감지는 쓸 수 없고 앱을 닫으면 감지가 멈출 수 있어요.")
                     .setNeutralButton("권한 안내", (d, which) -> permissions());
         }
         dialog.show();
@@ -618,11 +620,11 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
 
     private void startManual(long id, MapState.ManualStart request) {
         if (!visible || AppState.detecting || AppState.detectStopping || AppState.collecting || DiagState.running) {
-            toast("다른 감지 또는 수집이 진행 중입니다.");
+            toast("다른 감지나 수집을 먼저 끝내 주세요.");
             return;
         }
         if (request.foreground() != DeviceInfo.hasLocationPermission(this)) {
-            toast("위치 권한이 변경되었습니다. 다시 시작해 주세요.");
+            toast("위치 권한이 바뀌었어요. 다시 시작해 주세요.");
             return;
         }
         Prefs.sp(this).edit().putLong(Prefs.K_LAST_BUILDING, id).apply();
@@ -646,7 +648,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                 .addOnCompleteListener(this, result -> {
                     if (location != task) return;
                     if (!result.isSuccessful() || result.getResult() == null) {
-                        toast("위치를 찾지 못했습니다. 잠시 후 다시 시도하세요.");
+                        toast("위치를 찾지 못했어요. 잠시 뒤 다시 시도해 주세요.");
                         return;
                     }
                     Position p = new Position(result.getResult().getLatitude(), result.getResult().getLongitude());
