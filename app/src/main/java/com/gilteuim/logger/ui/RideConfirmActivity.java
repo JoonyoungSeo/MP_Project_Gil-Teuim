@@ -32,6 +32,15 @@ import java.util.Locale;
 public class RideConfirmActivity extends BaseActivity {
     public static final String EXTRA_CANDIDATE_ID = "candidate_id";
 
+    public static Intent review(android.content.Context context, RideCandidateEntity ride) {
+        if (context.getApplicationContext() instanceof com.gilteuim.logger.detect.VisitTracker
+                && ride.notificationId >= RideNotifier.FIRST_VISIT_ID) {
+            return new Intent().setClassName(context, "com.gilteuim.logger.visit.VisitActivity")
+                    .putExtra("visit_id", ride.notificationId);
+        }
+        return new Intent(context, RideConfirmActivity.class).putExtra(EXTRA_CANDIDATE_ID, ride.id);
+    }
+
     private AppDao dao;
     private RideCandidateEntity cand;
     private ChipGroup kindGroup;

@@ -11,6 +11,7 @@ import com.gilteuim.logger.detect.DetectionService;
 import com.gilteuim.logger.detect.FacilityManager;
 import com.gilteuim.logger.detect.RideNotifier;
 
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -33,19 +34,34 @@ public final class VisitAnswer extends BroadcastReceiver {
     }
 
     static void save(Context c, int visit, long ride, boolean yes) {
-        if (visit < RideNotifier.FIRST_VISIT_ID || ride <= 0) return;
         RideCandidateEntity row = AppDatabase.get(c).dao().candidate(ride);
         if (row == null || row.notificationId != visit) return;
-        // FacilityManager rechecks pending inside the same transaction as facility creation.
-        if (yes) {
-            FacilityManager.confirmCandidate(c, ride, row.predictedKind,
-                    row.fromFloor, row.toFloor, row.lobbyName, null);
-        } else {
-            FacilityManager.rejectCandidate(c, ride);
+        apply(c, visit, Map.of(ride, ReviewDraft.of(yes ? row.predictedKind : ReviewDraft.NO)));
+    }
+
+    static void apply(Context c, int visit, Map<Long, ReviewDraft> answers) {
+        if (visit < RideNotifier.FIRST_VISIT_ID) return;
+        boolean refresh = false;
+        for (Map.Entry<Long, ReviewDraft> entry : answers.entrySet()) {
+            RideCandidateEntity row = AppDatabase.get(c).dao().candidate(entry.getKey());
+            ReviewDraft draft = entry.getValue();
+            if (!draft.appliesTo(row, visit)) continue;
+            // Each write also checks pending inside the facility transaction. Retrying is safe.
+            if (draft.confirms()) {
+                FacilityManager.confirmCandidate(c, row.id, draft.choice(), draft.from(), draft.to(),
+                        draft.lobby(), draft.name());
+                refresh |= AppState.detecting && AppState.detectBuildingId == row.buildingId;
+            } else {
+                FacilityManager.rejectCandidate(c, row.id);
+            }
         }
         RideNotifier.cancel(c, visit);
-        if (yes && AppState.detecting && AppState.detectBuildingId == row.buildingId) {
-            c.startService(new Intent(c, DetectionService.class).setAction(DetectionService.ACTION_REFRESH_TEMPLATES));
+        if (refresh) {
+            try {
+                c.startService(new Intent(c, DetectionService.class).setAction(DetectionService.ACTION_REFRESH_TEMPLATES));
+            } catch (IllegalStateException stopped) {
+                // Background recording ended while the answers were being saved.
+            }
         }
     }
 }

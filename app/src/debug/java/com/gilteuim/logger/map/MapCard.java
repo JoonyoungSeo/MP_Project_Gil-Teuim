@@ -55,7 +55,7 @@ final class MapCard {
     }
 
     void item(MapState.Place p, MapState.Status status) {
-        MaterialButton row = button(p.building.name + "\n" + label(status) + " · "
+        MaterialButton row = button(p.building.name + "\n" + label(p, status) + " · "
                 + (p.located() ? meters(p) : "위치 미등록") + "\n" + counts(p.counts),
                 () -> host.onSelect(p.building.id));
         row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -64,7 +64,7 @@ final class MapCard {
     void detail(MapState.Place p, MapState.Status status, RideCandidateEntity ride) {
         long id = p.building.id;
         header(p.building.name, "목록", host::showList, false);
-        line(label(status) + " · " + (p.located() ? meters(p) : "위치 미등록"), true);
+        line(label(p, status) + " · " + (p.located() ? meters(p) : "위치 미등록"), true);
         if (p.approximate()) line("대략적인 위치예요. 실제 위치가 다르면 지도를 길게 눌러 옮겨 주세요.", false);
         if (ride != null && ride.buildingId == id) highlight(p, ride);
         line(counts(p.counts), false);
@@ -92,7 +92,7 @@ final class MapCard {
             boolean pending = "pending".equals(c.status);
             String summary = time.format(new Date(c.detectedWallMs)) + " · "
                     + kind(pending ? c.predictedKind : c.confirmedKind) + " " + RideNotifier.formatFloorMove(c);
-            if (pending) button("확인 필요 · " + summary, () -> confirm(c.id));
+            if (pending) button("확인 필요 · " + summary, () -> confirm(c));
             else line(summary, false);
         }
         if (p.rides.isEmpty()) line("아직 탑승 기록이 없어요.", false);
@@ -107,14 +107,13 @@ final class MapCard {
         boolean pending = "pending".equals(ride.status);
         String label = kind(pending ? ride.predictedKind : ride.confirmedKind);
         if (facility != null) label += " · " + facility.name + " · " + MapState.location(facility);
-        if (pending) button("탑승 확인·수정\n" + label, () -> confirm(ride.id));
+        if (pending) button("탑승 확인·수정\n" + label, () -> confirm(ride));
         else line("확인 완료 · " + label, true);
         line(RideNotifier.buildSummaryText(host, ride), false);
     }
 
-    private void confirm(long id) {
-        host.startActivity(new Intent(host, RideConfirmActivity.class)
-                .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, id));
+    private void confirm(RideCandidateEntity ride) {
+        host.startActivity(RideConfirmActivity.review(host, ride));
     }
 
     private String kind(String kind) {
@@ -129,7 +128,8 @@ final class MapCard {
         return host.getString(R.string.facility_counts_fmt, c.elevators, c.escalators);
     }
 
-    private String label(MapState.Status status) {
+    private String label(MapState.Place p, MapState.Status status) {
+        if (status == MapState.Status.OFF && p.building.geofenceEnabled) return "자동 감지 설정 확인";
         return host.getString(switch (status) {
             case ACTIVE -> R.string.map_active;
             case WAITING -> R.string.map_wait;

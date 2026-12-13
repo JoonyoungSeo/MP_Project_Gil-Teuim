@@ -170,8 +170,7 @@ public class BuildingDetailActivity extends BaseActivity {
                 reload();
             });
             card.findViewById(R.id.btn_cand_edit).setOnClickListener(v ->
-                    startActivity(new Intent(this, RideConfirmActivity.class)
-                            .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, c.id)));
+                    startActivity(RideConfirmActivity.review(this, c)));
             card.findViewById(R.id.btn_cand_no).setOnClickListener(v -> {
                 boolean ok = FacilityManager.rejectCandidate(this, c.id);
                 RideNotifier.cancel(this, c.notificationId);

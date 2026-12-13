@@ -12,7 +12,6 @@ import com.gilteuim.logger.R;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.RideCandidateEntity;
 import com.gilteuim.logger.detect.RideNotifier;
-import com.gilteuim.logger.ui.RideConfirmActivity;
 
 import java.util.List;
 
@@ -72,10 +71,9 @@ final class VisitNotice {
                 .setContentIntent(open).setOnlyAlertOnce(true);
         if (rides.size() == 1) {
             long ride = rides.get(0).id;
-            b.addAction(0, "맞아요", answer(c, id, ride, YES));
+            b.addAction(0, c.getString(R.string.review_yes), answer(c, id, ride, YES));
             b.addAction(0, "수정하기", PendingIntent.getActivity(c, id,
-                    new Intent(c, RideConfirmActivity.class).addFlags(OPEN_FLAGS)
-                            .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, ride), FLAGS));
+                    new Intent(target).setAction("visit.edit").putExtra(RIDE, ride), FLAGS));
             b.addAction(0, "안 탔어요", answer(c, id, ride, NO));
         } else {
             b.addAction(0, "기록 확인하기", open);

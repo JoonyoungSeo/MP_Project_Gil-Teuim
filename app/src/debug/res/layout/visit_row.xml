@@ -1,0 +1,26 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:saveEnabled="false">
+    <View android:id="@+id/visit_line" android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/review_line" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical" android:layout_marginVertical="12dp">
+        <ImageView android:id="@+id/visit_icon" android:layout_width="42dp" android:layout_height="42dp"
+            android:background="@drawable/visit_badge" android:padding="8dp" app:tint="@color/review_blue"
+            android:importantForAccessibility="no" />
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="12dp"
+            android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:id="@+id/visit_time" style="@style/ReviewHeading" android:textSize="17sp" />
+            <TextView android:id="@+id/visit_guess" style="@style/ReviewText" android:textSize="14sp" />
+        </LinearLayout>
+        <com.google.android.material.button.MaterialButton android:id="@+id/visit_edit" style="@style/ReviewAction"
+            android:text="@string/review_detail" app:icon="@drawable/visit_edit" android:paddingHorizontal="4dp" />
+    </LinearLayout>
+    <include layout="@layout/visit_modes" />
+    <LinearLayout android:id="@+id/visit_other" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:baselineAligned="false" android:layout_marginBottom="16dp">
+        <com.google.android.material.button.MaterialButton android:id="@+id/visit_no" style="@style/ReviewPill" android:text="@string/review_no"/>
+        <com.google.android.material.button.MaterialButton android:id="@+id/visit_later" style="@style/ReviewPill"
+            android:layout_marginStart="8dp" android:text="@string/review_skip"/>
+    </LinearLayout>
+</LinearLayout>

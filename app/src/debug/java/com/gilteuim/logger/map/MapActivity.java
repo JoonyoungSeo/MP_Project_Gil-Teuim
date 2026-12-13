@@ -375,11 +375,12 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         Place detail = snapshot.find(selected);
         List<Pin> pins = new ArrayList<>();
         List<Place> matches = new ArrayList<>();
-        boolean waiting = false, approximate = false;
+        boolean waiting = false, approximate = false, configured = false;
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
             if (p.monitored(monitoring)) waiting = true;
+            configured |= p.building.geofenceEnabled;
             // Direct ride links may still open historical buildings by ID.
             if (p != detail && (!p.browsable(active)
                     || !p.matches(query.getText().toString(), filter, state))) continue;
@@ -400,7 +401,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
             case VISIBLE_ONLY -> "앱을 보는 동안 감지 중";
             case VISIBLE_AND_WATCHING -> "앱에서 감지 중 · 자동 감지 대기";
             case ON -> active > 0 ? "탑승 감지 중" : "자동 감지 대기 중";
-            case OFF -> "자동 감지 꺼짐 · 설정";
+            case OFF -> configured ? "자동 감지 설정 확인" : "자동 감지 꺼짐 · 설정";
         });
         if (BuildConfig.USE_GOOGLE_MAPS) credit.setVisibility(approximate ? View.VISIBLE : View.GONE);
         map.render(pins, selected);

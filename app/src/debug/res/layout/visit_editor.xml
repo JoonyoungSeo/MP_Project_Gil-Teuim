@@ -1,0 +1,44 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@color/review_surface">
+    <include layout="@layout/visit_header" />
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:paddingHorizontal="22dp" android:clipToPadding="false" android:paddingBottom="28dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical">
+            <TextView style="@style/ReviewHeading" android:text="@string/review_edit_heading" android:layout_marginTop="24dp" />
+            <TextView style="@style/ReviewText" android:text="@string/review_edit_hint" android:layout_marginTop="10dp" />
+            <TextView style="@style/ReviewHeading" android:text="@string/review_mode" android:textSize="16sp"
+                android:layout_marginTop="24dp" android:layout_marginBottom="6dp" />
+            <include layout="@layout/visit_modes" />
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ReviewField" android:hint="@string/from_floor">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/confirm_from_floor" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="text" android:maxLength="60" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ReviewField" android:hint="@string/to_floor">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/confirm_to_floor" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="text" android:maxLength="60" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ReviewField" android:hint="@string/new_lobby_hint">
+                <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                    android:id="@+id/confirm_lobby" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="text" android:maxLength="120" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/ReviewField" app:endIconMode="none" android:hint="@string/optional_name">
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/confirm_facility_name" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="text" android:maxLength="120" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <com.google.android.material.button.MaterialButton android:id="@+id/visit_apply" style="@style/ReviewChoice"
+                android:textColor="@color/review_apply_text" app:backgroundTint="@color/review_apply_fill"
+                android:layout_marginTop="24dp" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

@@ -71,8 +71,7 @@ public class FacilitiesActivity extends BaseActivity {
             String kindKr = "escalator".equals(latest.predictedKind) ? "에스컬레이터" : "엘리베이터";
             pendingSub.setText(getString(R.string.pending_latest, latest.buildingName, kindKr));
             pendingCard.setOnClickListener(v -> {
-                Intent i = new Intent(this, RideConfirmActivity.class)
-                        .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, latest.id);
+                Intent i = RideConfirmActivity.review(this, latest);
                 startActivity(i);
             });
         }
