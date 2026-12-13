@@ -1,6 +1,9 @@
 package com.gilteuim.logger.detect;
 
 import android.content.Context;
+import android.content.res.AssetManager;
+
+import com.gilteuim.logger.BuildConfig;
 
 import com.gilteuim.logger.detect.engine.ModelSpec;
 
@@ -8,7 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
-/** {@code assets/model_export.json} 을 로드·캐싱한다. 모델 파일 교체만으로 즉시 반영된다. */
+/** {@code assets/model_export.json} 을 로드·캐싱한다. 감지 앱은 전용 디코더 설정과 함께 검증한다. */
 public final class ModelLoader {
     public static final String ASSET_NAME = "model_export.json";
     private static volatile ModelSpec cached;
@@ -17,14 +20,21 @@ public final class ModelLoader {
 
     public static synchronized ModelSpec load(Context ctx) throws Exception {
         if (cached != null) return cached;
-        try (InputStream is = ctx.getApplicationContext().getAssets().open(ASSET_NAME)) {
+        AssetManager assets = ctx.getApplicationContext().getAssets();
+        String model = read(assets, ASSET_NAME);
+        cached = "com.gilteuim.logger.detect".equals(BuildConfig.APPLICATION_ID)
+                ? ModelSpec.fromJson(model, read(assets, "decoder_config.json"))
+                : ModelSpec.fromJson(model);
+        return cached;
+    }
+
+    private static String read(AssetManager assets, String name) throws java.io.IOException {
+        try (InputStream is = assets.open(name)) {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int r;
             while ((r = is.read(buf)) != -1) bos.write(buf, 0, r);
-            String json = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-            cached = ModelSpec.fromJson(json);
-            return cached;
+            return bos.toString(StandardCharsets.UTF_8.name());
         }
     }
 }

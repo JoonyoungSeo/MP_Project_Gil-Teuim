@@ -185,6 +185,21 @@ public final class RealTimeDetector {
         }
     }
 
+    // 수집 앱 Csv.sensorRow의 Float.toString을 거친 Python 입력과 같은 정밀도로 맞춘다.
+    // 특히 기압의 작은 차분을 계산할 때 float를 double로 바로 승격하면 값이 달라진다.
+    private static double loggedValue(float value) {
+        return value == 0f ? value : Double.parseDouble(Float.toString(value));
+    }
+
+    public WindowResult onSensorSample(int sensorIdx, long tEventNs, long tRecvNs,
+                                       float v0, float v1, float v2, float v3) {
+        if (model.decoding.requirePair) {
+            return onSensorSample(sensorIdx, tEventNs, tRecvNs,
+                    loggedValue(v0), loggedValue(v1), loggedValue(v2), loggedValue(v3));
+        }
+        return onSensorSample(sensorIdx, tEventNs, tRecvNs, (double) v0, v1, v2, v3);
+    }
+
     /**
      * 센서 샘플 1개를 입력한다. 2초 출력 주기가 도래하면 즉시 추론을 실행하고 {@link WindowResult} 를 반환한다.
      * (아직 다음 2초 창 경계 전이면 null 반환.)
@@ -195,6 +210,11 @@ public final class RealTimeDetector {
             t0Ns = tEventNs;
             nextWindowEndNs = t0Ns + windowNs;
             lastMotionNs = tEventNs;
+        }
+        // 서로 다른 센서의 첫 샘플은 발생 순서와 수신 순서가 다를 수 있다.
+        if (model.decoding.requirePair && windowsEvaluated == 0 && tEventNs < t0Ns) {
+            t0Ns = tEventNs;
+            nextWindowEndNs = t0Ns + windowNs;
         }
         if (tEventNs > latestEventNs) latestEventNs = tEventNs;
 
@@ -260,6 +280,7 @@ public final class RealTimeDetector {
         double[] probs = model.predictProba(rawFeats);
         lastProbs = probs;
 
+        if (model.decoding.requirePair) decoder.markSessionStart(t0Ns);
         long prevPendingStart = decoder.pendingStartNs();
         EventDecoder.DecodedEvent finalized = decoder.onWindow(winStartNs, winEndNs, probs);
         long curPendingStart = decoder.pendingStartNs();
@@ -271,7 +292,7 @@ public final class RealTimeDetector {
         }
 
         // 새 양성 구간이 열리면 승차 직전 스냅샷을 캡처해 둔다 (이전 후보 마감 이후에 갱신)
-        if (curPendingStart > 0 && curPendingStart != prevPendingStart) {
+        if (curPendingStart >= 0 && curPendingStart != prevPendingStart) {
             activeSnapshot = capturePreRideSnapshot(curPendingStart);
         }
 
@@ -293,7 +314,12 @@ public final class RealTimeDetector {
 
     /** 세션 종료 시 진행 중인 탑승 후보가 있으면 마감 방출한다. */
     public RideCandidate flush() {
-        EventDecoder.DecodedEvent finalized = decoder.flush();
+        return flush(latestEventNs);
+    }
+
+    /** 센서 수신 중단 후 같은 elapsedRealtimeNanos 시간축의 종료 시각으로 한 번 마감한다. */
+    public RideCandidate flush(long sessionEndNs) {
+        EventDecoder.DecodedEvent finalized = decoder.flush(sessionEndNs);
         if (finalized == null) return null;
         long decNs = Math.max(latestEventNs, finalized.tEndNs);
         RideCandidate cand = buildCandidate(finalized, activeSnapshot, decNs);
@@ -413,6 +439,7 @@ public final class RealTimeDetector {
 
     /** 센서 샘플이 아직 하나도 도착하지 않아도 세션 시작 시각 기준으로 15분 무이동 타이머를 개시한다. */
     public void markSessionStart(long startElapsedNs) {
+        if (model.decoding.requirePair) decoder.markSessionStart(startElapsedNs);
         if (startElapsedNs > 0 && lastMotionNs < 0) {
             lastMotionNs = startElapsedNs;
         }
