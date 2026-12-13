@@ -9,4 +9,5 @@ public interface VisitTracker {
     int begin(long building, Runnable requestExit);
     Intent sessionFinished(int visitId, boolean explicitStop);
     void reconcileMonitoring();
+    void monitoringLost();
 }

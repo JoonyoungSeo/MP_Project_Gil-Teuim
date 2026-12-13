@@ -51,6 +51,15 @@ public final class DetectApp extends App implements VisitTracker {
                         && !GeofenceManager.regionReplaced(registered, place)) monitored.add(place.id);
             }
         }
+        retireUnmonitored(monitored);
+    }
+
+    @Override public void monitoringLost() {
+        // Configured stations are still enabled for retry, but none can deliver EXIT.
+        retireUnmonitored(Set.of());
+    }
+
+    private void retireUnmonitored(Set<Long> monitored) {
         for (VisitStore.OpenVisit visit : store.retireUnmonitored(monitored, SystemClock.elapsedRealtimeNanos())) {
             endVisit(visit.building(), visit.id());
         }
