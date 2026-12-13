@@ -9,6 +9,7 @@ import com.gilteuim.logger.detect.RideNotifier;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Debug-only metadata in the same SQLite file as the candidates. A visit is not a raw
@@ -103,6 +104,36 @@ final class VisitStore {
     void done(int id) {
         sql.execSQL("UPDATE station_visit SET state='done' WHERE id=? AND state='closing'",
                 new Object[]{id - RideNotifier.FIRST_VISIT_ID});
+    }
+
+    record OpenVisit(long building, int id, int enteredBoot) {
+        boolean shouldRetire(int boot, Set<Long> monitored) {
+            return enteredBoot != boot || !monitored.contains(building);
+        }
+    }
+
+    // Mark the visit closing before asking the recorder to flush. A new ENTER can then
+    // open a distinct visit, even when the old recorder is still writing its last ride.
+    List<OpenVisit> retireUnmonitored(Set<Long> monitored, long now) {
+        return room.runInTransaction(() -> {
+            List<OpenVisit> retired = new ArrayList<>();
+            try (Cursor c = sql.query("SELECT v.building, v.id, t.boot FROM station_visit v"
+                    + " LEFT JOIN station_transition t ON t.building=v.building"
+                    + " WHERE v.automatic=1 AND v.state='open'")) {
+                while (c.moveToNext()) {
+                    OpenVisit visit = new OpenVisit(c.getLong(0), c.getInt(1) + RideNotifier.FIRST_VISIT_ID,
+                            c.isNull(2) ? Integer.MIN_VALUE : c.getInt(2));
+                    if (visit.shouldRetire(boot, monitored)) retired.add(visit);
+                }
+            }
+            for (OpenVisit visit : retired) {
+                close(visit.id());
+                // Do not overwrite a previous boot's watermark with the current time:
+                // the very first valid ENTER may already have been captured during startup.
+                if (visit.enteredBoot() == boot) stamp(visit.building(), now, false);
+            }
+            return retired;
+        });
     }
 
     List<Integer> interrupted() {

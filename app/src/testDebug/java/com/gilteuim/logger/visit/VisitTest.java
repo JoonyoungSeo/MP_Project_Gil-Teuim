@@ -4,7 +4,10 @@ import com.gilteuim.logger.data.RideCandidateEntity;
 
 import org.junit.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.*;
 
@@ -48,5 +51,43 @@ public class VisitTest {
 
     @Test public void elapsedTimeCanRestartAtBoot() {
         assertTrue(VisitStore.accept(3, 9999, true, 4, 4, false));
+    }
+
+    @Test public void explicitStopClearsAllOverlapsEvenIfAlreadyDraining() {
+        Map<Long, Integer> waiting = new LinkedHashMap<>();
+        waiting.put(2L, 102);
+        waiting.put(3L, 103);
+        assertNull(DetectApp.nextWaiting(waiting, true, false, (b, id) -> true));
+        assertTrue(waiting.isEmpty());
+        assertNull(DetectApp.nextWaiting(waiting, false, false, (b, id) -> true));
+    }
+
+    @Test public void naturalExitStillHandsOffToFirstCurrentVisit() {
+        Map<Long, Integer> waiting = new LinkedHashMap<>();
+        waiting.put(2L, 102);
+        waiting.put(3L, 103);
+        waiting.put(4L, 104);
+        assertEquals(Map.entry(3L, 103), DetectApp.nextWaiting(waiting, false, false, (b, id) -> id != 102));
+        assertEquals(Map.of(4L, 104), waiting);
+    }
+
+    @Test public void retireOnlyUnmonitoredOrPreviousBootVisits() {
+        VisitStore.OpenVisit a = new VisitStore.OpenVisit(1L, 101, 7);
+        VisitStore.OpenVisit b = new VisitStore.OpenVisit(2L, 102, 7);
+        assertTrue(a.shouldRetire(7, Set.of(2L)));
+        assertFalse(b.shouldRetire(7, Set.of(2L)));
+        assertTrue(b.shouldRetire(7, Set.of()));
+        assertTrue(a.shouldRetire(8, Set.of(1L)));
+        assertTrue(VisitStore.accept(7, 900, true, 8, 1, true));
+    }
+
+    @Test public void staleReviewCannotDismissAnUnseenRideEvenWhenOnlyOneRemains() {
+        RideCandidateEntity deferred = ride("elevator"), added = ride("escalator");
+        deferred.id = 10;
+        added.id = 11;
+        assertFalse(VisitReview.canDismiss(Set.of(10L), List.of(added)));
+        assertFalse(VisitReview.canDismiss(Set.of(10L), List.of(deferred, added)));
+        assertTrue(VisitReview.canDismiss(Set.of(10L, 11L), List.of(deferred)));
+        assertTrue(VisitReview.canDismiss(Set.of(10L), List.of()));
     }
 }

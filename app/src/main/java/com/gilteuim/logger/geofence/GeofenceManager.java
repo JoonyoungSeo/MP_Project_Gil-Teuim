@@ -12,6 +12,7 @@ import com.gilteuim.logger.collect.DeviceInfo;
 import com.gilteuim.logger.collect.Prefs;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.detect.VisitTracker;
 import com.google.android.gms.location.Geofence;
 import com.google.android.gms.location.GeofencingClient;
 import com.google.android.gms.location.GeofencingRequest;
@@ -98,6 +99,10 @@ public final class GeofenceManager {
     @SuppressLint("MissingPermission")
     private static void syncInternal(Context ctx, boolean force, @Nullable Callback cb) {
         Context appCtx = ctx.getApplicationContext();
+        // A removed fence will never send EXIT. Serialized with delivery of real transitions.
+        if (appCtx instanceof VisitTracker tracker) {
+            appCtx.getMainExecutor().execute(tracker::reconcileMonitoring);
+        }
         List<BuildingEntity> enabled = AppDatabase.get(appCtx).dao().geofencedBuildings();
         List<BuildingEntity> valid = new ArrayList<>();
         for (BuildingEntity b : enabled) {

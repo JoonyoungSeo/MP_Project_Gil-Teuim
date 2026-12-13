@@ -7,5 +7,6 @@ public interface VisitTracker {
     void transition(long building, boolean entering, long elapsedNs);
     boolean currentRequest(Intent start);
     int begin(long building, Runnable requestExit);
-    Intent sessionFinished(int visitId);
+    Intent sessionFinished(int visitId, boolean explicitStop);
+    void reconcileMonitoring();
 }

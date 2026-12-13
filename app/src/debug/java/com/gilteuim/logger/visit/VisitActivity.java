@@ -24,6 +24,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 public final class VisitActivity extends BaseActivity {
@@ -31,6 +32,7 @@ public final class VisitActivity extends BaseActivity {
     private VisitReview review;
     private int visit;
     private boolean single;
+    private Set<Long> displayed = Set.of();
     private boolean openingEditor;
     private final ActivityResultLauncher<Intent> editor = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -40,7 +42,10 @@ public final class VisitActivity extends BaseActivity {
                 ReviewDraft draft = (ReviewDraft) data.getSerializableExtra(VisitEditor.DRAFT);
                 if (draft == null || !draft.confirms() || review.saving) return;
                 review.answers.put(id, draft);
-                if (data.getBooleanExtra(VisitEditor.SINGLE, false)) submit();
+                if (data.getBooleanExtra(VisitEditor.SINGLE, false)) {
+                    displayed = Set.of(id);
+                    submit();
+                }
             });
 
     @Override protected void onCreate(Bundle state) {
@@ -102,7 +107,8 @@ public final class VisitActivity extends BaseActivity {
             finish();
             return;
         }
-        review.answers.keySet().retainAll(rides.stream().map(r -> r.id).collect(Collectors.toSet()));
+        displayed = rides.stream().map(r -> r.id).collect(Collectors.toSet());
+        review.answers.keySet().retainAll(displayed);
         RideCandidateEntity first = rides.get(0);
         // Do not silently turn a batch with one outstanding draft into a one-tap question.
         single = rides.size() == 1 && review.answers.isEmpty();
@@ -190,7 +196,7 @@ public final class VisitActivity extends BaseActivity {
     }
 
     private void submit() {
-        review.submit(getApplicationContext(), visit);
+        review.submit(getApplicationContext(), visit, displayed);
         updateSave();
     }
 }

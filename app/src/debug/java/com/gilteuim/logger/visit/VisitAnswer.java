@@ -37,6 +37,7 @@ public final class VisitAnswer extends BroadcastReceiver {
         RideCandidateEntity row = AppDatabase.get(c).dao().candidate(ride);
         if (row == null || row.notificationId != visit) return;
         apply(c, visit, Map.of(ride, ReviewDraft.of(yes ? row.predictedKind : ReviewDraft.NO)));
+        RideNotifier.cancel(c, visit);
     }
 
     static void apply(Context c, int visit, Map<Long, ReviewDraft> answers) {
@@ -55,7 +56,6 @@ public final class VisitAnswer extends BroadcastReceiver {
                 FacilityManager.rejectCandidate(c, row.id);
             }
         }
-        RideNotifier.cancel(c, visit);
         if (refresh) {
             try {
                 c.startService(new Intent(c, DetectionService.class).setAction(DetectionService.ACTION_REFRESH_TEMPLATES));

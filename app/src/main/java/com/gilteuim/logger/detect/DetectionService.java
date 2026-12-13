@@ -105,6 +105,8 @@ public class DetectionService extends Service {
     private volatile boolean stopping;
     private VisitTracker visits;
     private int visitId;
+    // A Stop can arrive after an EXIT or idle timeout has already started draining samples.
+    private boolean explicitStop;
     private boolean saveRaw;
     private String trigger = "manual";
     private long latencyUs;
@@ -176,6 +178,7 @@ public class DetectionService extends Service {
         } else if (ACTION_STOP.equals(a)) {
             String reason = intent.getStringExtra(EXTRA_STOP_REASON);
             if (!"geofence_exit".equals(reason)) {
+                explicitStop = true;
                 allowGeofenceHandoff = false;
                 synchronized (queuedGeofenceBuildings) { queuedGeofenceBuildings.clear(); }
             }
@@ -188,6 +191,7 @@ public class DetectionService extends Service {
     }
 
     private void startDetection(Intent in) {
+        explicitStop = false;
         Context c = getApplicationContext();
         // 수집 또는 진단이 실행 중이면 충돌 방지를 위해 시작하지 않음
         if (AppState.collecting || com.gilteuim.logger.diag.DiagState.running) {
@@ -498,7 +502,7 @@ public class DetectionService extends Service {
         synchronized (detectorLock) { detector = null; }
 
         if (visits != null && visitId != 0) {
-            Intent next = visits.sessionFinished(visitId);
+            Intent next = visits.sessionFinished(visitId, explicitStop);
             visitId = 0;
             recorder = null;
             wifi = null;

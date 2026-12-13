@@ -14,8 +14,11 @@ import com.gilteuim.logger.detect.VisitTracker;
 import com.gilteuim.logger.diag.DiagState;
 import com.gilteuim.logger.geofence.GeofenceManager;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BiPredicate;
 
 /** Serializes transitions with service lifecycle callbacks, including EXIT with no running service. */
 public final class DetectApp extends App implements VisitTracker {
@@ -33,6 +36,26 @@ public final class DetectApp extends App implements VisitTracker {
             store.close(id);
             complete(id);
         }
+        reconcileMonitoring();
+    }
+
+    @Override public void reconcileMonitoring() {
+        // Read the latest configuration here, not a possibly stale snapshot from an I/O thread.
+        Set<Long> monitored = new HashSet<>();
+        if (GeofenceManager.hasGeofencePermissions(this)) {
+            for (BuildingEntity place : AppDatabase.get(this).dao().geofencedBuildings()) {
+                if (GeofenceManager.isValidCoordinates(place.latitude, place.longitude)) monitored.add(place.id);
+            }
+        }
+        for (VisitStore.OpenVisit visit : store.retireUnmonitored(monitored, SystemClock.elapsedRealtimeNanos())) {
+            endVisit(visit.building(), visit.id());
+        }
+    }
+
+    private void endVisit(long building, int id) {
+        waiting.remove(building);
+        if (id == running) requestExit.run();
+        else complete(id);
     }
 
     @Override public void transition(long building, boolean entering, long elapsedNs) {
@@ -41,9 +64,7 @@ public final class DetectApp extends App implements VisitTracker {
         int id = store.transition(building, entering, elapsedNs);
         if (id == 0) return;
         if (!entering) {
-            waiting.remove(building);
-            if (id == running) requestExit.run();
-            else complete(id);
+            endVisit(building, id);
             return;
         }
         if (id == running || AppState.collecting || DiagState.running) return;
@@ -88,22 +109,32 @@ public final class DetectApp extends App implements VisitTracker {
         return running;
     }
 
-    @Override public Intent sessionFinished(int id) {
+    @Override public Intent sessionFinished(int id, boolean explicitStop) {
         if (id != running) return null;
         running = 0;
         requestExit = null;
         // Idle timeout / user stop ends recording, not the automatic visit.
         if (!store.automatic(id)) store.close(id);
         if (store.closing(id)) complete(id);
-        if (AppState.collecting || DiagState.running) return null;
-        var it = waiting.entrySet().iterator();
+        Map.Entry<Long, Integer> next = nextWaiting(waiting, explicitStop,
+                AppState.collecting || DiagState.running, (building, queuedVisit) -> {
+                    BuildingEntity place = AppDatabase.get(this).dao().building(building);
+                    return place != null && place.geofenceEnabled && store.openId(building) == queuedVisit;
+                });
+        return next == null ? null : startIntent(next.getKey(), next.getValue());
+    }
+
+    static Map.Entry<Long, Integer> nextWaiting(Map<Long, Integer> queue, boolean explicitStop,
+            boolean busy, BiPredicate<Long, Integer> eligible) {
+        if (explicitStop) queue.clear();
+        if (busy || queue.isEmpty()) return null;
+        var it = queue.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<Long, Integer> next = it.next();
-            it.remove();
             long building = next.getKey();
-            BuildingEntity place = AppDatabase.get(this).dao().building(building);
-            if (place != null && place.geofenceEnabled && store.openId(building) == next.getValue())
-                return startIntent(building, next.getValue());
+            int id = next.getValue();
+            it.remove();
+            if (eligible.test(building, id)) return Map.entry(building, id);
         }
         return null;
     }
