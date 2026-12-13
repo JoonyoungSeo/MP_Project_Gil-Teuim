@@ -65,6 +65,7 @@ final class MapCard {
         long id = p.building.id;
         header(p.building.name, "목록", host::showList, false);
         line(label(status) + " · " + (p.located() ? meters(p) : "위치 미등록"), true);
+        if (p.approximate()) line("대략 좌표(현장 확인 필요) · 지도를 길게 눌러 수정", false);
         if (ride != null && ride.buildingId == id) highlight(p, ride);
         line(counts(p.counts), false);
         boolean running = status == MapState.Status.ACTIVE;

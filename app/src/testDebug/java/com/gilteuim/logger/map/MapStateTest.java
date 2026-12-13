@@ -52,6 +52,30 @@ public class MapStateTest {
         assertFalse(place.located());
     }
 
+    @Test public void stationFallbackIsDisplayOnlyAndCannotEnableMonitoring() {
+        building.latitude = building.longitude = null;
+        for (String station : List.of("bupyeong_stn", "dongam_stn", "baegun_stn", "ganseok_stn")) {
+            building.code = station;
+            assertTrue(place.approximate());
+            assertTrue(place.position().lat() > 37.46 && place.position().lat() < 37.50);
+            assertTrue(place.position().lon() > 126.69 && place.position().lon() < 126.73);
+            assertEquals(200, MapState.radius(building.geofenceRadiusM), 0);
+            assertEquals(OFF, place.status(-1, true));
+            assertNull(building.latitude);
+        }
+        building.code = "custom_3";
+        assertFalse(place.located());
+    }
+
+    @Test public void adjustedStationCoordinatesWinOverApproximateDefaults() {
+        building.code = "bupyeong_stn";
+        assertFalse(place.approximate());
+        assertEquals(new BuildingMap.Position(37.45, 126.65), place.position());
+        assertEquals(WAITING, place.status(-1, true));
+        building.longitude = null;
+        assertFalse(place.located());
+    }
+
     @Test public void searchAndStatusFilterAreCombined() {
         assertTrue(place.matches(" 역 a ", WAITING, WAITING));
         assertTrue(place.matches("인하", null, ACTIVE));

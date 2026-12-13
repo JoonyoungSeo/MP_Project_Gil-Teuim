@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application>
+        <meta-data android:name="com.google.android.geo.API_KEY" android:value="${MAPS_API_KEY}" />
         <!-- Keep the collector reachable by explicit intent, with only the map in the launcher. -->
         <activity android:name=".ui.ChecklistHomeActivity" android:exported="false"
             android:launchMode="singleTop" tools:node="replace" />

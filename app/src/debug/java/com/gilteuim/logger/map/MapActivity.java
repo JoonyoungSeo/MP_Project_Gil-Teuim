@@ -25,6 +25,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.room.InvalidationTracker;
 
+import com.gilteuim.logger.BuildConfig;
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.AppState;
 import com.gilteuim.logger.collect.CollectionService;
@@ -60,7 +61,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MapActivity extends BaseActivity implements BuildingMap.Listener {
-    private static final Position INHA = new Position(37.4481, 126.6495);
+    private static final Position INITIAL = MapState.STATIONS.get("bupyeong_stn");
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final InvalidationTracker.Observer changes = new InvalidationTracker.Observer(
             "facility", "ride_candidate", "building") {
@@ -119,11 +120,14 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         slider = findViewById(R.id.map_slider);
         auto = findViewById(R.id.map_auto);
         card = new MapCard(this);
-        map = new OsmBuildingMap(findViewById(R.id.map_canvas), this);
+        map = BuildConfig.USE_GOOGLE_MAPS
+                ? new GoogleBuildingMap(findViewById(R.id.map_canvas), this)
+                : new OsmBuildingMap(findViewById(R.id.map_canvas), this);
+        credit.setVisibility(BuildConfig.USE_GOOGLE_MAPS ? View.GONE : View.VISIBLE);
         bindSheet();
         bindControls();
         if (state == null) {
-            map.focus(INHA, 15, 0);
+            map.focus(INITIAL, 15, 0);
             open(getIntent());
             focusSelection = true;
         } else {
@@ -153,7 +157,10 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     private void bindSheet() {
         behavior = BottomSheetBehavior.from(sheet);
         behavior.addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback() {
-            @Override public void onStateChanged(@NonNull View v, int state) { positionButtons(); }
+            @Override public void onStateChanged(@NonNull View v, int state) {
+                positionButtons();
+                if (state == STATE_HALF_EXPANDED || state == STATE_COLLAPSED) map.settled();
+            }
             @Override public void onSlide(@NonNull View v, float offset) { positionButtons(); }
         });
         // CoordinatorLayout offsets the sheet after the child's own layout callback.
@@ -173,6 +180,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     }
 
     private void positionButtons() {
+        map.viewport(draft == null ? top.getHeight() : 0, Math.max(0, canvas.getHeight() - sheet.getTop()));
         credit.setY(Math.max(0, sheet.getTop() - credit.getHeight() - dp(6)));
         locate.setY(sheet.getTop() - locate.getHeight() - dp(10));
         locate.setVisibility(draft == null && locate.getY() > top.getBottom() ? View.VISIBLE : View.INVISIBLE);
@@ -252,7 +260,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         super.onSaveInstanceState(out);
         out.putLong("selected", selected);
         out.putLong("candidate", candidate);
-        Position center = map.at(canvas.getHeight() / 2);
+        Position center = map.cameraCenter(canvas.getHeight());
         out.putDouble("lat", center.lat());
         out.putDouble("lon", center.lon());
         out.putDouble("zoom", map.zoom());
@@ -263,6 +271,21 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
             out.putDouble("draftLat", draft.lat());
             out.putDouble("draftLon", draft.lon());
         }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        map.start();
+    }
+
+    @Override protected void onStop() {
+        map.stop();
+        super.onStop();
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        if (map != null) map.lowMemory();
     }
 
     @Override protected void onResume() {
@@ -349,7 +372,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
-            if (p.building.geofenceEnabled && p.located() && monitoring) waiting = true;
+            if (p.monitored(monitoring)) waiting = true;
             if (p != detail && !p.matches(query.getText().toString(), filter, state)) continue;
             matches.add(p);
             BuildingEntity b = p.building;
@@ -359,7 +382,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                     case WAITING -> R.color.map_wait;
                     case OFF -> R.color.map_off;
                 });
-                pins.add(new Pin(b.id, new Position(b.latitude, b.longitude), MapState.radius(b.geofenceRadiusM),
+                pins.add(new Pin(b.id, p.position(), MapState.radius(b.geofenceRadiusM),
                         color, b.name, "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators));
             }
         }
@@ -412,7 +435,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
 
     private void focus(Place p) {
         BuildingEntity b = p.building;
-        focus(new Position(b.latitude, b.longitude), MapState.radius(b.geofenceRadiusM), selected > 0);
+        focus(p.position(), MapState.radius(b.geofenceRadiusM), selected > 0);
     }
 
     private void focus(Position center, float radius, boolean half) {
@@ -428,7 +451,8 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
 
     @Override public void onLongPress(Position position) {
         if (draft == null) {
-            beginEdit(null, position);
+            Place place = snapshot == null ? null : snapshot.find(selected);
+            beginEdit(place == null ? null : place.building, position);
         } else if (!saving) {
             draft = position;
             preview();
@@ -438,12 +462,15 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     }
 
     void addAtCenter() {
-        beginEdit(null, map.at(centerY(behavior.getState() == STATE_HALF_EXPANDED)));
+        if (!map.ready()) { toast("지도가 준비된 후 다시 시도하세요."); return; }
+        beginEdit(null, behavior.getState() == STATE_EXPANDED ? map.cameraCenter(canvas.getHeight())
+                : map.at(centerY(behavior.getState() == STATE_HALF_EXPANDED)));
     }
 
     void edit(Place p) {
         BuildingEntity b = p.building;
-        beginEdit(b, p.located() ? new Position(b.latitude, b.longitude) : map.at(centerY(true)));
+        if (!p.located() && !map.ready()) { toast("지도가 준비된 후 다시 시도하세요."); return; }
+        beginEdit(b, p.located() ? p.position() : map.at(centerY(true)));
     }
 
     private void beginEdit(BuildingEntity b, Position position) {

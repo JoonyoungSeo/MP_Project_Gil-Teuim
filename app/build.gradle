@@ -2,6 +2,12 @@ plugins {
     id 'com.android.application'
 }
 
+// Never embed the credential in BuildConfig or resources.
+def localConfig = new Properties()
+def localFile = rootProject.file('local.properties')
+if (localFile.isFile()) localFile.withInputStream { localConfig.load(it) }
+def mapsKey = localConfig.getProperty('MAPS_API_KEY', '').trim()
+
 android {
     namespace 'com.gilteuim.logger'
     compileSdk 37
@@ -23,7 +29,8 @@ android {
         debug {
             // 기존 현장 수집 앱(com.gilteuim.logger)과 완전히 분리된 패키지로 설치해 데이터를 공유·덮어쓰지 않게 한다.
             applicationIdSuffix '.detect'
-            manifestPlaceholders = [appLabel: '길트임']
+            manifestPlaceholders = [appLabel: '길트임', MAPS_API_KEY: mapsKey]
+            buildConfigField 'boolean', 'USE_GOOGLE_MAPS', (!mapsKey.isEmpty()).toString()
         }
         release {
             minifyEnabled false
@@ -51,6 +58,7 @@ android {
 }
 
 dependencies {
+    debugImplementation 'com.google.android.gms:play-services-maps:20.1.0'
     debugImplementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'com.google.android.material:material:1.14.0'
