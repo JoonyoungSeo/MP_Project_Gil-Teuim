@@ -620,6 +620,7 @@ def _compute_route_progress(
                 "default_split_role": spec.default_split_role,
                 "locked": True,
                 "n_sessions": len(lrefs),
+                "effective_role_counts": dict(Counter(r.split_role for r in lrefs)),
                 "session_carry_counts": {c: int(sess_carry.get(c, 0)) for c in (*CARRY_MODES, "other")},
                 "kinds": kinds_locked,
                 "target_notes": dict(spec.target_notes),
@@ -630,8 +631,14 @@ def _compute_route_progress(
 
         b_sessions = sessions_by_bldg.get(bkey, [])
         b_events = events_by_bldg.get(bkey, [])
+        role_counts = Counter(s.split_role for s in b_sessions)
         kinds_info: Dict[str, Dict[str, Any]] = {}
-        all_targets_met = True
+        all_targets_met = role_counts[spec.default_split_role] > 0
+        # The export has no reliable mall/station indicator. Free-form lobby labels
+        # and floor differences alone cannot establish the preregistered breakdown.
+        unverified_subtargets = {
+            kind: note for kind, note in spec.target_notes.items() if kind not in no_fac_set
+        }
 
         for k in ROUTE_COUNT_KINDS:
             target = int(spec.targets.get(k, 0))
@@ -705,10 +712,12 @@ def _compute_route_progress(
             "default_split_role": spec.default_split_role,
             "locked": False,
             "n_sessions": len(b_sessions),
+            "effective_role_counts": dict(role_counts),
+            "unverified_subtargets": unverified_subtargets,
             "kinds": kinds_info,
             "target_notes": dict(spec.target_notes),
             "role_note": spec.role_note,
-            "all_targets_met": all_targets_met,
+            "all_targets_met": all_targets_met and not unverified_subtargets,
         }
 
     lobby_reid_progress = _lobby_progress(sessions_by_bldg[LOBBY_REID_BUILDING_ID])
@@ -734,13 +743,21 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
     )
     lines.append("")
     lines.append("### 2.1 역별 목표 대비 진행 현황 (수단별)")
-    lines.append("| Station | Role | Sessions | Elevator | Escalator | Stairs | Wait | Pass | Ordinary (min) | Status |")
-    lines.append("|---|---|---:|---|---|---|---|---|---|---|")
+    lines.append("수단별 수량과 시간은 역 전체 합계입니다. 실제 역할별 세션 수는 분할 적용 후의 배정을 나타냅니다.")
+    lines.append("")
+    lines.append("| Station | 기본 역할 | 실제 역할별 세션 수 | Sessions | Elevator | Escalator | Stairs | Wait | Pass | Ordinary (min) | Status |")
+    lines.append("|---|---|---|---:|---|---|---|---|---|---|---|")
 
     stations = route_progress["stations"]
     for spec in ACTIVE_ROUTE_BUILDINGS:
         st = stations[spec.building_id]
         kinds = st["kinds"]
+        counts = st["effective_role_counts"]
+        observed = ", ".join(
+            f"`{role}` {counts.get(role, 0)}" for role in VALID_SPLIT_ROLES
+            if role == spec.default_split_role or role in counts
+        )
+        prefix = f"| `{spec.building_id}` ({spec.short_name}) | `{spec.default_split_role}` | {observed} | {st['n_sessions']} | "
         if st["locked"]:
             def _locked_cell(k: str) -> str:
                 info = kinds[k]
@@ -752,7 +769,7 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
 
             status_str = "잠금 유지 (EV·ES 각 5회 미만 시 미확정)"
             lines.append(
-                f"| `{spec.building_id}` ({spec.short_name}) | `{spec.default_split_role}` | {st['n_sessions']} | "
+                f"{prefix}"
                 f"{_locked_cell('elevator')} | {_locked_cell('escalator')} | {_locked_cell('stairs')} | "
                 f"{_locked_cell('wait')} | {_locked_cell('pass')} | {_locked_cell('ordinary')} | {status_str} |"
             )
@@ -768,14 +785,18 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
                 return f"{act_m:.1f} / {tgt_m}분"
             act = info["actual"]
             tgt = info["target"]
-            note = f" ({info['note']})" if info.get("note") else ""
+            note = f" ({st['unverified_subtargets'][k]} 미확인)" if k in st["unverified_subtargets"] else ""
             if tgt == 0:
                 return f"{act} / 0"
             return f"{act} / {tgt}{note}"
 
         status_str = "목표 충족" if st["all_targets_met"] else "수집 진행 중"
+        if st["unverified_subtargets"]:
+            status_str += " · 세부 목표 별도 확인 필요"
+        if st["n_sessions"] and not counts.get(spec.default_split_role):
+            status_str += " · 기본 역할 세션 없음"
         lines.append(
-            f"| `{spec.building_id}` ({spec.short_name}) | `{spec.default_split_role}` | {st['n_sessions']} | "
+            f"{prefix}"
             f"{_cell('elevator')} | {_cell('escalator')} | {_cell('stairs')} | "
             f"{_cell('wait')} | {_cell('pass')} | {_cell('ordinary')} | {status_str} |"
         )

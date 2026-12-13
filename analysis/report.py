@@ -523,15 +523,16 @@ def generate_report(
         reid_split = reid.get("eval_split", "test_internal")
         lines.append(f"## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 — `{reid_bldg}` (`{reid_split}`, Wi-Fi 포함 vs 제외)")
         if reid_split == "train_loso":
+            primary = reid["with_wifi"]
             lines.append(
-                "- 세션 단위 교차 평가(LOSO)에서 평가 세션을 전처리 통계 산출, 탐지기 학습, "
-                "로비 템플릿 생성에서 모두 제외했습니다. 문턱 조정에는 검증 세션만 사용합니다."
+                f"- 세션 단위 교차 평가(LOSO)에서 탐지기를 실행한 세션은 {primary['n_detector_sessions']}/"
+                f"{primary['n_sessions_evaluated']}개입니다. 미탐 수는 이 세션에서만 집계합니다. "
+                "평가 세션은 전처리 통계 산출, 탐지기 학습, 로비 템플릿 생성에서 제외합니다."
             )
             unavailable = reid.get("unavailable_detector_sessions", [])
-            if unavailable:
+            if unavailable and primary["n_sessions_evaluated"] >= 2:
                 lines.append(f"- 평가 창 또는 학습 클래스 부족으로 탐지기 평가 불가 {len(unavailable)}개 세션 "
                              f"({', '.join(unavailable)}). 실제 탑승과 주석은 전체 집계에 포함합니다.")
-            primary = reid["with_wifi"]
             lines.append(
                 f"- 실제 탑승 {primary['n_true_rides']}건 중 도착층 기록 {primary['n_true_with_arrival_gt']}건 "
                 f"({_fmt_pct(primary['arrival_gt_completeness'])}), 출발 로비 기록 "

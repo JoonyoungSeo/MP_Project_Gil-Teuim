@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,7 +22,7 @@ from analysis.loader import load_sessions
 from analysis.preprocess import preprocess_session
 from analysis.reid import evaluate_lobby_reid_loso_suite
 from analysis.run import run_pipeline
-from analysis.schema import ExternalTestLockError, ScanRecord, assign_splits
+from analysis.schema import ExternalTestLockError, PredictedEvent, ScanRecord, assign_splits
 from analysis.synthetic import generate_synthetic_session
 
 
@@ -228,6 +229,7 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
     assert gs_info["n_sessions"] == 1
     assert gs_info["kinds"]["elevator"]["actual"] is None
     assert gs_info["session_carry_counts"]["hand_swing"] == 1
+    assert gs_info["effective_role_counts"] == {"test_external": 1}
 
     # Bupyeong lobby re-ID readiness satisfied (2 distinct lobbies, 2 rides each)
     lp = rp["lobby_reid_progress"]
@@ -350,6 +352,14 @@ def test_loso_counts_annotations_even_without_templates(tmp_path: Path, first_fl
         assert r["arrival_gt_completeness"] == 1
         assert r["lobby_gt_completeness"] == 0.5
         assert r["lobby_auto_precision"] is None
+        assert r["n_missed_rides"] == 2
+    partial = evaluate_lobby_reid_loso_suite(sessions, prep, {}, unavailable_detector_sessions=["bp_1"])
+    assert partial["with_wifi"]["n_missed_rides"] == 1
+    assert partial["with_wifi"]["n_detector_sessions"] == 1
+    ride = sessions[0].events[0]
+    detected = PredictedEvent("bp_0", "elevator", ride.t_start_ns, ride.t_end_ns, 1.0, 10)
+    matched = evaluate_lobby_reid_loso_suite(sessions, prep, {"bp_0": [detected]})
+    assert matched["with_wifi"]["n_missed_rides"] == 1
 
 
 def test_lobby_readiness_needs_marks_for_each_lobby(tmp_path: Path) -> None:
@@ -389,11 +399,14 @@ def test_station_completion_requires_carry_balance(imbalanced: str) -> None:
         for i in range(count):
             carry = "pocket" if i % 2 == 0 or kind == imbalanced else "bag"
             events.append({"building": "baegun_stn", "kind": kind, "carry": carry, "duration_s": 300 / count})
-    rp = _compute_route_progress([], events, [])
+    session = SimpleNamespace(building_key="baegun_stn", split_role="val", raw_meta={})
+    rp = _compute_route_progress([session], events, [])
     station = rp["stations"]["baegun_stn"]
     assert station["all_targets_met"] is (imbalanced == "none")
     row = next(line for line in _render_route_progress_markdown(rp) if line.startswith("| `baegun_stn` ("))
     assert ("목표 충족" in row) is (imbalanced == "none")
+    session.split_role = "train"
+    assert not _compute_route_progress([session], events, [])["stations"]["baegun_stn"]["all_targets_met"]
 
 
 @pytest.mark.parametrize("entry", ["baegun_stn:", "백운역:  ", ":stairs", "baegun_stn_typo:stairs",
@@ -418,3 +431,64 @@ def test_loso_no_validation_and_single_class_fold(tmp_path: Path) -> None:
     assert reid["unavailable_detector_sessions"] == ["elevator"]
     assert reid["with_wifi"]["n_true_with_lobby_gt"] == 1
     assert "탐지기 평가 불가 1개 세션 (elevator)" in (tmp_path / "out" / "report.md").read_text()
+
+
+@pytest.mark.parametrize("roles", [("train",), ("train", "train", "val")])
+def test_loso_selects_cohort_before_counting_folds(tmp_path: Path, roles, monkeypatch) -> None:
+    for i, role in enumerate(roles):
+        generate_synthetic_session(
+            tmp_path / "data", f"bp{i}", "bupyeong_stn", f"2026-12-13T1{i}:00:00+09:00", role, "bag",
+            [{"kind": "elevator", "duration_s": 12, "from_lobby": "east", "to_floor": "2"}], seed=200 + i,
+        )
+    monkeypatch.setattr(pipeline, "_predict_loso_events", lambda *a, **kw: pytest.fail("No eligible folds"))
+    res = run_pipeline(tmp_path / "data", tmp_path / "out", n_bootstrap=10)
+    reid = res["lobby_reid"]
+    report = (tmp_path / "out" / "report.md").read_text()
+    if len(roles) == 1:
+        assert reid["eval_split"] == "train_loso"
+        assert reid["with_wifi"]["n_true_rides"] == reid["with_wifi"]["n_true_with_lobby_gt"] == 1
+        assert "학습 세션 2개 이상" in report
+    else:
+        assert reid["eval_split"] == "not_applicable"
+        assert "개정 2.3" in report
+    for r in [reid["with_wifi"], reid["without_wifi"], *reid["sensitivity_by_window_s"].values()]:
+        assert not r["available"]
+        assert r["unavailable_reason"]
+
+
+def test_bupyeong_cannot_verify_mall_quota_from_lobby_names(tmp_path: Path) -> None:
+    generate_synthetic_session(
+        tmp_path, "bp", "bupyeong_stn", "2026-12-13T10:00:00+09:00", "train", "bag",
+        [{"kind": "elevator", "duration_s": 12, "from_lobby": f"station_{i % 2}"} for i in range(10)],
+    )
+    session, = load_sessions(tmp_path)
+    for i, ride in enumerate(session.events):
+        session.scans.append(ScanRecord(100 + i, ride.t_start_ns - 1, None, "lobby_mark", False, "timeout"))
+    events = [
+        {"building": session.building_key, "kind": kind, "carry": ("bag", "pocket")[i % 2], "duration_s": 300}
+        for kind, n in (("elevator", 10), ("escalator", 8), ("stairs", 4), ("wait", 4), ("pass", 4), ("ordinary", 2))
+        for i in range(n)
+    ]
+    rp = _compute_route_progress([session], events, [])
+    assert rp["lobby_reid_progress"]["ready"]
+    assert not rp["stations"]["bupyeong_stn"]["all_targets_met"]
+    assert any("상가" in line and "미확인" in line for line in _render_route_progress_markdown(rp))
+
+
+def test_intake_shows_effective_roles_separately_from_defaults(tmp_path: Path) -> None:
+    folder = generate_synthetic_session(
+        tmp_path, "custom_bg", "custom_43", "2026-12-13T10:00:00+09:00", "train", "bag",
+        [{"kind": "wait", "duration_s": 12}],
+    )
+    meta_path = folder / "session.json"
+    meta = json.loads(meta_path.read_text())
+    meta["building_name"] = "백운역"
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False))
+    sessions = load_sessions(tmp_path)
+    assign_splits(sessions)
+    rp = _compute_route_progress(sessions, [], [])
+    station = rp["stations"]["baegun_stn"]
+    assert station["default_split_role"] == "val"
+    assert station["effective_role_counts"] == {"train": 1}
+    row = next(line for line in _render_route_progress_markdown(rp) if line.startswith("| `baegun_stn` ("))
+    assert "`train` 1" in row and "`val` 0" in row

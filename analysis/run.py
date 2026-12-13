@@ -190,9 +190,11 @@ def run_pipeline(
     y_val = labels_to_array(win_by_role["val"])
     val_gt = _gt_by_session(by_role["val"])
     reid_train_bldg = [s for s in by_role["train"] if s.building_key == LOBBY_REID_BUILDING_ID]
-    use_loso = len(reid_train_bldg) >= 2 and not any(
-        s.building_key == LOBBY_REID_BUILDING_ID for s in by_role["test_internal"]
-    )
+    reid_roles = {
+        role for role in dev_roles
+        if any(s.building_key == LOBBY_REID_BUILDING_ID for s in by_role[role])
+    }
+    use_loso = reid_roles == {"train"}
     loso_preds: Dict[str, List[PredictedEvent]] = {}
 
     for cfg in configs:
@@ -216,7 +218,7 @@ def run_pipeline(
         else:
             dec = DecodingParams()
         decoding_by_model[cfg.name] = dec
-        if use_loso and cfg.name == "full":
+        if use_loso and len(reid_train_bldg) >= 2 and cfg.name == "full":
             loso_preds = _predict_loso_events(
                 reid_train_bldg, win_by_role["train"], X_tr, y_train,
                 win_by_role["val"], X_va, y_val, val_gt, cfg, fnames, classifier_type, seed,
@@ -416,20 +418,28 @@ def run_pipeline(
             hard_negative_analysis["unavailable_reason"] = None
 
     # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification on configured target building
-    # (`bupyeong_stn` per Preregistration Amendment 2). Uses `test_internal` when present; otherwise
-    # falls back to session-level LOSO across `train` sessions of the target building (disclosed).
+    # Amendment 2.3 permits LOSO only for a train-only target cohort.
     if not use_loso:
-        reid_eval_role = "test_internal"
-        reid_preds = preds_by_split_model.get(reid_eval_role, {}).get("full", {})
+        has_internal = "test_internal" in reid_roles
+        reid_preds = preds_by_split_model.get("test_internal", {}).get("full", {})
         lobby_reid = evaluate_lobby_reid_suite(
-            train_sessions=by_role["train"],
+            train_sessions=by_role["train"] if has_internal else [],
             test_sessions=by_role["test_internal"],
             prep_by_session=prep_by_sid,
             preds_by_session=reid_preds,
             target_building=LOBBY_REID_BUILDING_ID,
             primary_max_age_s=wifi_max_age_s,
         )
-        lobby_reid["eval_split"] = reid_eval_role
+        lobby_reid["eval_split"] = "test_internal" if has_internal else "not_applicable"
+        if not has_internal:
+            reason = (
+                f"개정 2.3 평가 대상 아님 (실제 역할 {', '.join(sorted(reid_roles))}). "
+                "내부 시험 세션이 없으면 모든 연구 세션이 train이어야 합니다."
+                if reid_roles else f"{LOBBY_REID_BUILDING_ID} 연구 세션이 없습니다."
+            )
+            for mode in [lobby_reid["with_wifi"], lobby_reid["without_wifi"],
+                         *lobby_reid["sensitivity_by_window_s"].values()]:
+                mode["unavailable_reason"] = reason
     else:
         unavailable = [s.session_id for s in reid_train_bldg if s.session_id not in loso_preds]
         lobby_reid = evaluate_lobby_reid_loso_suite(

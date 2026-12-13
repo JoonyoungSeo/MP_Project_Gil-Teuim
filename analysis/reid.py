@@ -575,7 +575,7 @@ def _evaluate_lobby_reid_loso(
 ) -> Dict[str, Any]:
     """Session-level Leave-One-Session-Out lobby re-ID evaluation when no test_internal split exists."""
     if len(bldg_sessions) < 2:
-        return evaluate_lobby_reid(
+        result = evaluate_lobby_reid(
             None,
             bldg_sessions,
             prep_by_session,
@@ -584,6 +584,9 @@ def _evaluate_lobby_reid_loso(
             use_wifi=use_wifi,
             wifi_max_age_s=wifi_max_age_s,
         )
+        result["n_detector_sessions"] = 0
+        result["unavailable_reason"] = "세션 단위 교차 평가에는 학습 세션 2개 이상이 필요합니다."
+        return result
 
     agg_true = 0
     agg_arr_gt = 0
@@ -596,12 +599,14 @@ def _evaluate_lobby_reid_loso(
     agg_auto_true = 0
     agg_auto_ok = 0
     n_eval_folds = 0
+    n_detector_sessions = 0
     reg_lobbies_max = 0
     hpa_vals: List[float] = []
 
     for i, held_out in enumerate(bldg_sessions):
         others = [s for j, s in enumerate(bldg_sessions) if j != i]
-        model = None if held_out.session_id in unavailable_detector_sessions else fit_lobby_reid_model(
+        detector_available = held_out.session_id not in unavailable_detector_sessions
+        model = None if not detector_available else fit_lobby_reid_model(
             others, prep_by_session, target_building=target_building, wifi_max_age_s=wifi_max_age_s
         )
         fold_res = evaluate_lobby_reid(
@@ -616,13 +621,20 @@ def _evaluate_lobby_reid_loso(
         agg_true += int(fold_res.get("n_true_rides", 0))
         agg_arr_gt += int(fold_res["n_true_with_arrival_gt"])
         agg_lob_gt += int(fold_res["n_true_with_lobby_gt"])
+        if detector_available:
+            n_detector_sessions += 1
+            if model is None:
+                # Template fitting can fail even though the detector ran on this session.
+                _, missed, _ = match_events_1to1(held_out.events, preds_by_session.get(held_out.session_id, []))
+                agg_missed += len(missed)
+            else:
+                agg_missed += fold_res["n_missed_rides"]
         if not fold_res.get("available"):
             continue
         n_eval_folds += 1
         reg_lobbies_max = max(reg_lobbies_max, int(fold_res.get("n_registered_lobbies", 0)))
         if fold_res.get("hpa_per_floor") is not None:
             hpa_vals.append(float(fold_res["hpa_per_floor"]))
-        agg_missed += int(fold_res.get("n_missed_rides", 0))
         agg_abstained += int(fold_res.get("n_abstained", 0))
         agg_wifi_hits += int(fold_res.get("n_fresh_wifi_hits", 0))
         agg_auto_tot += int(fold_res.get("n_auto_proposed_total", 0))
@@ -637,6 +649,9 @@ def _evaluate_lobby_reid_loso(
             target_building=target_building, use_wifi=use_wifi, wifi_max_age_s=wifi_max_age_s,
         )
         result["unavailable_reason"] = f"No evaluable LOSO folds with a detector and {target_building} lobby templates."
+        result["n_detector_sessions"] = n_detector_sessions
+        if n_detector_sessions:
+            result["n_missed_rides"] = agg_missed
         return result
 
     arr_acc = (agg_arr_ok / agg_true) if agg_true > 0 else None
@@ -652,6 +667,7 @@ def _evaluate_lobby_reid_loso(
         "hpa_per_floor": round(float(np.median(hpa_vals)), 4) if hpa_vals else DEFAULT_HPA_PER_FLOOR,
         "n_registered_lobbies": reg_lobbies_max,
         "n_sessions_evaluated": len(bldg_sessions),
+        "n_detector_sessions": n_detector_sessions,
         "n_true_rides": int(agg_true),
         "n_true_with_arrival_gt": int(agg_arr_gt),
         "n_true_with_lobby_gt": int(agg_lob_gt),
