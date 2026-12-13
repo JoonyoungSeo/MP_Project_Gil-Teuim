@@ -78,6 +78,17 @@ final class MapState {
         return !Float.isFinite(meters) || meters <= 0 ? GeofenceManager.DEFAULT_RADIUS_M : Math.max(50, meters);
     }
 
+    // The legacy dialog also allows fractional radii and values above the slider maximum.
+    static float previewRadius(float original, boolean moved, float slider) {
+        return moved ? sliderRadius(slider) : radius(original);
+    }
+
+    record ManualStart(String floor, boolean foreground) {
+        static ManualStart from(String floor, boolean fineLocation) {
+            return new ManualStart(blank(floor) ? "" : floor.trim(), fineLocation);
+        }
+    }
+
     static int sliderRadius(float meters) {
         return Math.min(500, Math.round(radius(meters)));
     }

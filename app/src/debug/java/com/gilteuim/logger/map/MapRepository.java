@@ -4,6 +4,7 @@ import com.gilteuim.logger.core.SplitRole;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.data.FloorEntity;
 import com.gilteuim.logger.data.Presets;
 import com.gilteuim.logger.data.RideCandidateEntity;
 import com.gilteuim.logger.geofence.GeofenceManager;
@@ -12,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class MapRepository {
-    record Snapshot(List<MapState.Place> places, RideCandidateEntity candidate, int pending) {
+    record Snapshot(List<MapState.Place> places, RideCandidateEntity candidate, int pending, List<String> floors) {
         MapState.Place find(long id) {
             for (MapState.Place p : places) if (p.building.id == id) return p;
             return null;
@@ -37,13 +38,17 @@ final class MapRepository {
             places.add(new MapState.Place(b, dao.facilitiesForBuilding(b.id),
                     b.id == selected ? dao.recentCandidatesForBuilding(b.id) : new ArrayList<>()));
         }
+        List<String> floors = new ArrayList<>();
+        if (selected > 0) {
+            for (FloorEntity floor : dao.floors(selected)) floors.add(floor.label);
+        }
         return new Snapshot(places, candidateId > 0 ? dao.candidate(candidateId) : null,
-                dao.countAllPendingCandidates());
+                dao.countAllPendingCandidates(), floors);
     }
 
-    long save(long id, String name, BuildingMap.Position position, int radius, boolean enabled) {
+    long save(long id, String name, BuildingMap.Position position, Integer radius, boolean enabled) {
         if (MapState.blank(name) || !GeofenceManager.isValidCoordinates(position.lat(), position.lon())
-                || radius < 50 || radius > 500) throw new IllegalArgumentException();
+                || (radius != null && (radius < 50 || radius > 500))) throw new IllegalArgumentException();
         return database.runInTransaction(() -> {
             BuildingEntity b = id > 0 ? dao.building(id) : new BuildingEntity();
             if (b == null) throw new IllegalStateException("Building removed");
@@ -51,7 +56,7 @@ final class MapRepository {
             b.latitude = position.lat();
             b.longitude = position.lon();
             b.geofenceEnabled = enabled;
-            b.geofenceRadiusM = radius;
+            if (radius != null) b.geofenceRadiusM = radius;
             if (id <= 0) {
                 b.id = dao.insertBuilding(b);
                 b.code = SplitRole.customCode(b.id);

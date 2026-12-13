@@ -61,6 +61,23 @@ public class MapStateTest {
         assertEquals(640, MapState.radius(640), 0);
     }
 
+    @Test public void legacyRadiusSurvivesUntilSliderMoves() {
+        assertEquals(640, MapState.previewRadius(640, false, 500), 0);
+        assertEquals(205.5, MapState.previewRadius(205.5f, false, 206), 0);
+        assertEquals(310, MapState.previewRadius(640, true, 310), 0);
+        assertEquals(500, MapState.previewRadius(640, true, 500), 0);
+    }
+
+    @Test public void manualStartKeepsKnownFloorAndAllowsSensorOnly() {
+        MapState.ManualStart precise = MapState.ManualStart.from("  B2 ", true);
+        assertEquals("B2", precise.floor());
+        assertTrue(precise.foreground());
+        MapState.ManualStart reduced = MapState.ManualStart.from(" 1 ", false);
+        assertEquals("1", reduced.floor());
+        assertFalse(reduced.foreground());
+        assertEquals("", MapState.ManualStart.from("  ", false).floor());
+    }
+
     @Test public void countsFacilitiesNotRepeatedTripsOrPendingCandidates() {
         FacilityEntity lift = facility(7, "elevator", "B1");
         lift.confirmCount = 12;

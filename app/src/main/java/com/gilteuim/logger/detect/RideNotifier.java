@@ -53,10 +53,15 @@ public final class RideNotifier {
 
     /** The map component is declared only in the debug manifest. */
     static Intent destination(Context context, long buildingId, Class<?> fallback) {
-        if (!"debug".equals(BuildConfig.BUILD_TYPE)) return new Intent(context, fallback);
-        return new Intent().setClassName(context, "com.gilteuim.logger.map.MapActivity")
-                .putExtra(DetectionService.EXTRA_BUILDING_ID, buildingId)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (!"debug".equals(BuildConfig.BUILD_TYPE)) {
+            Intent legacy = new Intent(context, fallback);
+            if (fallback == RideConfirmActivity.class) {
+                legacy.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            }
+            return legacy;
+        }
+        return new Intent().setClassName(context, "com.gilteuim.logger.map.NotificationMapActivity")
+                .putExtra(DetectionService.EXTRA_BUILDING_ID, buildingId);
     }
 
     /** 감지된 탑승 후보 1건에 대해 확인 질문 알림을 띄운다. */
@@ -76,8 +81,7 @@ public final class RideNotifier {
 
         // 감지 앱은 건물 카드에서 후보를 강조한 뒤 기존 수정 화면으로 연결한다.
         Intent editIntent = destination(ctx, cand.buildingId, RideConfirmActivity.class)
-                .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, cand.id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, cand.id);
         PendingIntent contentPi = PendingIntent.getActivity(
                 ctx, baseReq, editIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

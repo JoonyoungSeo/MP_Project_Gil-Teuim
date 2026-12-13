@@ -1,5 +1,6 @@
 <resources>
-    <string name="map_meters">감지 반경 %1$d m　(50–500 m)</string>
+    <string name="map_meters">감지 반경 %1$s　(50–500 m)</string>
+    <string name="map_preserve_radius">기존 반경 %1$s 유지 · 슬라이더를 움직이면 50–500 m로 변경됩니다.</string>
     <string name="map_sheet_title">%1$s ﹀</string>
     <color name="map_active">#087455</color>
     <color name="map_wait">#225BC2</color>

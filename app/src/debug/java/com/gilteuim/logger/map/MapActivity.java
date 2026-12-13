@@ -13,7 +13,10 @@ import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ArrayAdapter;
+import android.widget.AutoCompleteTextView;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -55,7 +58,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MapActivity extends BaseActivity implements BuildingMap.Listener {
+public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     private static final Position INHA = new Position(37.4481, 126.6495);
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final InvalidationTracker.Observer changes = new InvalidationTracker.Observer(
@@ -78,6 +81,8 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
     private long selected = -1, candidate = -1, editingId = -1;
     private long active = -1;
     private Position draft;
+    private float originalRadius;
+    private boolean radiusEdited;
     private boolean visible, registered, focusSelection, reset, saving, stopping;
     private int generation, syncGeneration;
     private CancellationTokenSource location;
@@ -125,6 +130,8 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
             if (state.containsKey("draftLat")) {
                 draft = new Position(state.getDouble("draftLat"), state.getDouble("draftLon"));
                 editingId = state.getLong("editingId");
+                originalRadius = state.getFloat("originalRadius");
+                radiusEdited = state.getBoolean("radiusEdited");
             }
         }
         android.content.Context app = getApplicationContext();
@@ -192,7 +199,10 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
         });
         filters.setOnCheckedStateChangeListener((group, ids) -> filterChanged());
         slider.setLabelFormatter(value -> Math.round(value) + " m");
-        slider.addOnChangeListener((s, value, user) -> preview());
+        slider.addOnChangeListener((s, value, user) -> {
+            if (user) radiusEdited = true;
+            preview();
+        });
         findViewById(R.id.map_save).setOnClickListener(v -> save());
     }
 
@@ -244,6 +254,8 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
         out.putDouble("zoom", map.zoom());
         if (draft != null && !saving) {
             out.putLong("editingId", editingId);
+            out.putFloat("originalRadius", originalRadius);
+            out.putBoolean("radiusEdited", radiusEdited);
             out.putDouble("draftLat", draft.lat());
             out.putDouble("draftLon", draft.lon());
         }
@@ -329,7 +341,8 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
         Place detail = snapshot.find(selected);
         List<Pin> pins = new ArrayList<>();
         List<Place> matches = new ArrayList<>();
-        boolean enabled = active > 0;
+        boolean reduced = active > 0 && !DeviceInfo.hasLocationPermission(this);
+        boolean enabled = active > 0 && !reduced;
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
@@ -347,7 +360,8 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
                         color, b.name, "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators));
             }
         }
-        status.setText(enabled ? "● 백그라운드 감지 켜짐" : "○ 백그라운드 감지 꺼짐");
+        status.setText(reduced ? "센서만 감지 중 · 백그라운드 꺼짐"
+                : enabled ? "● 백그라운드 감지 켜짐" : "○ 백그라운드 감지 꺼짐");
         map.render(pins, selected);
         if (detail != null) {
             card.detail(detail, detail.status(active, monitoring), snapshot.candidate());
@@ -412,7 +426,7 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
             draft = position;
             preview();
             behavior.setState(STATE_HALF_EXPANDED);
-            focus(position, Math.max(300, slider.getValue()), true);
+            focus(position, Math.max(300, previewMeters()), true);
         }
     }
 
@@ -433,18 +447,26 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
         name.setError(null);
         name.setText(b == null ? "" : b.name);
         auto.setChecked(b == null || b.geofenceEnabled);
-        slider.setValue(MapState.sliderRadius(b == null ? GeofenceManager.DEFAULT_RADIUS_M : b.geofenceRadiusM));
+        originalRadius = b == null ? GeofenceManager.DEFAULT_RADIUS_M : b.geofenceRadiusM;
+        radiusEdited = false;
+        slider.setValue(MapState.sliderRadius(originalRadius));
         scroll.scrollTo(0, 0);
         behavior.setState(STATE_HALF_EXPANDED);
         render();
-        focus(position, Math.max(300, slider.getValue()), true);
+        focus(position, Math.max(300, previewMeters()), true);
+    }
+
+    private float previewMeters() {
+        return MapState.previewRadius(originalRadius, radiusEdited, slider.getValue());
     }
 
     private void preview() {
         if (draft == null) return;
-        String meters = Math.round(slider.getValue()) + " m";
-        ((TextView) findViewById(R.id.map_meters)).setText(getString(R.string.map_meters, Math.round(slider.getValue())));
-        map.render(List.of(new Pin(-1, draft, slider.getValue(), getColor(R.color.map_wait),
+        float value = previewMeters();
+        String meters = (value == Math.round(value) ? String.valueOf(Math.round(value)) : String.valueOf(value)) + " m";
+        ((TextView) findViewById(R.id.map_meters)).setText(getString(
+                value > 500 ? R.string.map_preserve_radius : R.string.map_meters, meters));
+        map.render(List.of(new Pin(-1, draft, value, getColor(R.color.map_wait),
                 "범위 미리보기", meters)), -1);
     }
 
@@ -471,7 +493,7 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
         saving = true;
         long id = editingId;
         Position position = draft;
-        int meters = Math.round(slider.getValue());
+        Integer meters = radiusEdited ? Math.round(slider.getValue()) : null;
         boolean enabled = auto.isChecked();
         io.execute(() -> {
             try {
@@ -507,11 +529,49 @@ public final class MapActivity extends BaseActivity implements BuildingMap.Liste
             return;
         }
         if (AppState.collecting || DiagState.running) { toast(getString(R.string.detect_blocked_busy)); return; }
-        if (!DeviceInfo.hasLocationPermission(this)) { permissions(); return; }
-        if (!DeviceInfo.locationEnabled(this)) { startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)); return; }
+        boolean fine = DeviceInfo.hasLocationPermission(this);
+        if (fine && !DeviceInfo.locationEnabled(this)) {
+            startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
+            return;
+        }
+        AutoCompleteTextView floor = new AutoCompleteTextView(this);
+        floor.setHint("출발층 (선택)");
+        floor.setSingleLine();
+        floor.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, snapshot.floors()));
+        floor.setOnClickListener(v -> floor.showDropDown());
+        FrameLayout field = new FrameLayout(this);
+        field.setPadding(dp(24), dp(12), dp(24), 0);
+        field.addView(floor);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle("탑승 감지 시작")
+                .setView(field)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(fine ? "감지 시작" : "센서만 사용", (d, which) ->
+                        startManual(id, MapState.ManualStart.from(floor.getText().toString(), fine)));
+        if (!fine) {
+            dialog.setMessage("정확한 위치 없이도 이 화면에서 센서로 감지할 수 있습니다. "
+                    + "Wi-Fi와 자동 감지는 사용할 수 없으며 앱을 벗어나면 감지가 중단될 수 있습니다.")
+                    .setNeutralButton("권한 안내", (d, which) -> permissions());
+        }
+        dialog.show();
+    }
+
+    private void startManual(long id, MapState.ManualStart request) {
+        if (!visible || AppState.detecting || AppState.detectStopping || AppState.collecting || DiagState.running) {
+            toast("다른 감지 또는 수집이 진행 중입니다.");
+            return;
+        }
+        if (request.foreground() != DeviceInfo.hasLocationPermission(this)) {
+            toast("위치 권한이 변경되었습니다. 다시 시작해 주세요.");
+            return;
+        }
         Prefs.sp(this).edit().putLong(Prefs.K_LAST_BUILDING, id).apply();
-        startForegroundService(new Intent(this, DetectionService.class).setAction(DetectionService.ACTION_START)
-                .putExtra(DetectionService.EXTRA_BUILDING_ID, id).putExtra(DetectionService.EXTRA_TRIGGER, "manual"));
+        Intent start = new Intent(this, DetectionService.class).setAction(DetectionService.ACTION_START)
+                .putExtra(DetectionService.EXTRA_BUILDING_ID, id)
+                .putExtra(DetectionService.EXTRA_START_FLOOR, request.floor())
+                .putExtra(DetectionService.EXTRA_TRIGGER, "manual");
+        if (request.foreground()) startForegroundService(start);
+        else startService(start);
     }
 
     @SuppressLint("MissingPermission")
