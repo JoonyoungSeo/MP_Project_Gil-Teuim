@@ -23,6 +23,7 @@ import androidx.core.app.ServiceCompat;
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.core.EventRevisions;
 import com.gilteuim.logger.core.RecoverUtil;
+import com.gilteuim.logger.core.LabelTiming;
 import com.gilteuim.logger.core.TimeConv;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
@@ -59,6 +60,8 @@ public class CollectionService extends Service {
     public static final String EXTRA_REDUCED = "reduced";
     public static final String EXTRA_KIND = "kind";
     public static final String EXTRA_T_NS = "t_ns";
+    public static final String EXTRA_SESSION = "mark_session";
+    public static final String EXTRA_VERSION = "mark_version";
     static final String CHANNEL = "collect";
     static final int NOTIF_ID = 1001;
     private static final long WAKELOCK_TIMEOUT_MS = 120L * 60_000L;
@@ -77,6 +80,7 @@ public class CollectionService extends Service {
     private String writeError;
     private long latencyUs;
     private EventEntity openEvent;
+    private JSONArray labelTimings = new JSONArray(); // jsonLock 보호, 완료된 보정 이력만 기록
     /** 이 세션에서 버튼으로 만든 마킹(최신이 마지막). 되돌리기는 여기서 하나씩 꺼낸다. */
     private final java.util.ArrayList<EventEntity> markStack = new java.util.ArrayList<>();
     private final Runnable ticker = new Runnable() {
@@ -100,6 +104,10 @@ public class CollectionService extends Service {
             if (session == null) startSession(intent);
         } else if (ACTION_STOP.equals(a)) {
             finishSession("completed", false);
+        } else if ((ACTION_MARK_START.equals(a) || ACTION_MARK_END.equals(a) || ACTION_UNDO_MARK.equals(a))
+                && (session == null || !session.sessionId.equals(intent.getStringExtra(EXTRA_SESSION))
+                || AppState.marksVersion != intent.getIntExtra(EXTRA_VERSION, -1))) {
+            // 이전 세션 또는 같은 화면에서 중복 전송된 요청은 다음 마킹에 적용하지 않는다.
         } else if (ACTION_MARK_START.equals(a)) {
             markStart(intent.getStringExtra(EXTRA_KIND), intent.getLongExtra(EXTRA_T_NS, SystemClock.elapsedRealtimeNanos()));
         } else if (ACTION_LOBBY_MARK.equals(a)) {
@@ -177,6 +185,11 @@ public class CollectionService extends Service {
         s.startElapsedNs = SystemClock.elapsedRealtimeNanos();
         s.lastFlushElapsedNs = s.startElapsedNs;
         session = s;
+        AppState.labelDelay = AppState.labelTrim = 0;
+        AppState.markBlockedUntilNs = 0;
+        AppState.openTiming = null;
+        AppState.openEventKind = null;
+        labelTimings = new JSONArray();
         AppState.sessionId = id; // 복구 스레드가 이 세션을 aborted 로 오인하지 않도록 DB 삽입 전에 공개
         dao.insertSession(s);
 
@@ -223,21 +236,23 @@ public class CollectionService extends Service {
     // ---- 마킹 ----
     private synchronized void markStart(String kind, long tNs) {
         if (session == null || stopping || openEvent != null || kind == null) return;
+        if (tNs < session.startElapsedNs || tNs < AppState.markBlockedUntilNs) return;
+        LabelTiming timing = new LabelTiming(tNs, AppState.labelDelay, AppState.labelTrim);
         EventEntity e = new EventEntity();
         e.eventId = UUID.randomUUID().toString();
         e.sessionId = session.sessionId;
         e.revision = 1;
         e.kind = kind;
-        e.tStartNs = tNs;
+        e.tStartNs = timing.startNs;
         e.tEndNs = -1;
         e.carry = session.carry == null ? "" : session.carry;
         e.source = "button";
-        e.rowId = dao.insertEvent(e);
+        // 보정 중에는 미래 시각이나 미완성 행을 Room에 남기지 않는다(강제 종료 복구 포함).
+        if (!timing.adjusted()) e.rowId = dao.insertEvent(e);
         openEvent = e;
         markStack.add(e);
-        AppState.openEventStartNs = tNs;
+        AppState.openTiming = timing;
         AppState.openEventKind = kind;
-        AppState.openEventCount++;
         AppState.undoKind = kind;
         AppState.marksVersion++;
         if (wifi != null) wifi.requestIfStale();
@@ -245,11 +260,34 @@ public class CollectionService extends Service {
 
     private synchronized void markEnd(long tNs) {
         if (session == null || stopping || openEvent == null) return;
-        openEvent.tEndNs = Math.max(tNs, openEvent.tStartNs);
-        dao.updateEvent(openEvent);
+        LabelTiming timing = AppState.openTiming;
+        if (!timing.canEnd(tNs)) return;
+        openEvent.tEndNs = timing.endNs(tNs);
+        if (timing.adjusted()) {
+            openEvent.rowId = dao.insertEvent(openEvent);
+            synchronized (jsonLock) {
+                try {
+                    labelTimings.put(new JSONObject().put("event_id", openEvent.eventId)
+                            .put("revision", openEvent.revision)
+                            .put("start_button_ns", timing.pressedNs).put("end_button_ns", tNs)
+                            .put("delay_s", timing.delay).put("trim_s", timing.trim));
+                } catch (JSONException impossible) {
+                    throw new IllegalStateException(impossible);
+                }
+            }
+            worker.execute(this::refreshRecordingJson);
+        } else {
+            dao.updateEvent(openEvent);
+        }
+        clearOpen(tNs);
+        AppState.marksVersion++;
+    }
+
+    private void clearOpen(long nowNs) {
         openEvent = null;
         AppState.openEventKind = null;
-        AppState.marksVersion++;
+        AppState.openTiming = null;
+        AppState.markBlockedUntilNs = nowNs + LabelTiming.GUARD_NS;
     }
 
     /**
@@ -259,11 +297,10 @@ public class CollectionService extends Service {
     private synchronized void undoLastMark(long nowNs) {
         if (session == null || stopping || markStack.isEmpty()) return;
         EventEntity last = markStack.remove(markStack.size() - 1);
-        dao.insertEvent(last.tombstone(nowNs));
-        if (last == openEvent) {
-            openEvent = null;
-            AppState.openEventKind = null;
+        if (last != openEvent || !AppState.openTiming.adjusted()) {
+            dao.insertEvent(last.tombstone(nowNs));
         }
+        clearOpen(nowNs);
         AppState.undoKind = markStack.isEmpty() ? null : markStack.get(markStack.size() - 1).kind;
         AppState.marksVersion++;
     }
@@ -329,8 +366,11 @@ public class CollectionService extends Service {
         recorder.stop();
         synchronized (this) {
             if (openEvent != null) {
-                openEvent.tEndNs = end;
-                dao.updateEvent(openEvent);
+                // 0/0은 기존 자동 종료 유지. 보정 라벨은 끝 버튼이 없으면 취소한다.
+                if (!AppState.openTiming.adjusted()) {
+                    openEvent.tEndNs = end;
+                    dao.updateEvent(openEvent);
+                }
                 openEvent = null;
             }
         }
@@ -385,7 +425,7 @@ public class CollectionService extends Service {
         AppState.stopping = false;
         AppState.sessionId = null;
         AppState.openEventKind = null;
-        AppState.openEventCount = 0;
+        AppState.openTiming = null;
         AppState.undoKind = null;
         AppState.sessionBuildingCode = null;
         AppState.sessionCarry = null;
@@ -496,6 +536,7 @@ public class CollectionService extends Service {
             if (session.syncEndNs != 0) beeps.put(new JSONObject().put("kind", "end").put("t_elapsed_ns", session.syncEndNs));
             o.put("sync_beeps", beeps);
             o.put("sync_beep_note", "t_elapsed_ns 는 AudioTrack.play() 직전 시각. 출력 지연(수십 ms)은 uncertainty 에 반영할 것.");
+            if (labelTimings.length() > 0) o.put("label_timings", labelTimings);
             o.put("label_input_time_note", "라벨 입력(버튼) 시각은 분석 특징에서 제외한다.");
             long[] sr = sessionRows();
             o.put("rows", new JSONObject().put("sensors", sr[0] + sr[1] + sr[2] + sr[3] + sr[4])
