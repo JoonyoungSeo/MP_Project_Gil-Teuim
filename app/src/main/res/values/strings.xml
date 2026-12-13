@@ -163,7 +163,7 @@
     <string name="carry_short_pocket">주머니</string>
     <string name="carry_short_bag">가방</string>
     <string name="carry_line_fmt">휴대: %1$s</string>
-    <string name="carry_next_fmt"> · 다음 추천 %1$s</string>
+    <string name="carry_next_fmt">다음 추천 %1$s</string>
     <string name="station_title_fmt">%1$s · %2$s</string>
     <string name="station_progress_fmt">진행 %1$d%%</string>
     <string name="station_reid_hint">로비 재식별: 엘리베이터 승강장 2곳 이상, 각 2회 이상 탑승(탑승 전 [로비 도착] 버튼 사용)</string>
@@ -184,9 +184,11 @@
     <string name="kind_btn_no_target">목표 없음</string>
     <string name="kind_btn_na">시설 없음</string>
     <string name="end_big">끝</string>
-    <string name="end_big_sub">%1$s 진행 중 %2$s — 한 번 더 누르면 종료</string>
+    <string name="end_big_sub">%1$s  %2$s</string>
+    <string name="end_hint">한 번 더 누르면 종료</string>
+    <string name="btn_lobby_short">로비 도착</string>
     <string name="btn_undo">되돌리기</string>
-    <string name="btn_undo_fmt">되돌리기: %1$s</string>
+    <string name="btn_undo_fmt">되돌리기\n%1$s</string>
     <string name="undone_toast">직전 마킹을 취소했습니다(원본은 보존, deleted 표식 추가)</string>
     <string name="stop_confirm_title">세션을 종료할까요?</string>
     <string name="stop_confirm_msg">종료하면 동기음이 울리고 파일이 저장됩니다.</string>

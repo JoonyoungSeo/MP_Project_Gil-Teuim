@@ -125,7 +125,7 @@ public class ChecklistHomeActivity extends BaseActivity {
             sb.append(Labels.carryShort(this, RoutePlan.CARRIES[c])).append(' ').append(t[c]);
         }
         String line = getString(R.string.carry_line_fmt, sb.toString());
-        if (!complete) line += getString(R.string.carry_next_fmt, Labels.carryShort(this, r.recommendCarry()));
+        if (!complete) line += "  ·  " + getString(R.string.carry_next_fmt, Labels.carryShort(this, r.recommendCarry()));
         ((TextView) card.findViewById(R.id.station_carry_line)).setText(line);
         TextView hint = card.findViewById(R.id.station_hint);
         String h = hintFor(st);

@@ -211,7 +211,16 @@ public class CollectActivity extends BaseActivity {
                     : (SystemClock.uptimeMillis() - uiOpenAtMs) / 1000L;
             sec = Math.max(0, sec);
             String el = String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
-            btnEndBig.setText(getString(R.string.end_big) + "\n" + getString(R.string.end_big_sub, Labels.kind(this, open), el));
+            // 큰 "끝" + 항목·경과 시간 + 작은 안내(한 번 더 누르면 종료)
+            String top = getString(R.string.end_big);
+            String mid = getString(R.string.end_big_sub, Labels.kind(this, open), el);
+            String low = getString(R.string.end_hint);
+            android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+            sb.append(top).setSpan(new android.text.style.RelativeSizeSpan(2.4f), 0, top.length(), 0);
+            sb.append('\n').append(mid).append('\n');
+            int lowStart = sb.length();
+            sb.append(low).setSpan(new android.text.style.RelativeSizeSpan(0.5f), lowStart, sb.length(), 0);
+            btnEndBig.setText(sb);
             btnEndBig.setBackgroundTintList(ColorStateList.valueOf(TimelineView.kindColor(open)));
             btnEndBig.setTextColor(0xFFFFFFFF);
         }

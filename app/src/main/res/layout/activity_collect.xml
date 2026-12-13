@@ -53,7 +53,7 @@
         <LinearLayout android:id="@+id/panel_active" android:layout_width="match_parent" android:layout_height="match_parent"
             android:orientation="vertical" android:visibility="gone">
             <com.google.android.material.button.MaterialButton android:id="@+id/btn_end_big" android:layout_width="match_parent"
-                android:layout_height="match_parent" android:layout_margin="4dp" android:textSize="40sp"
+                android:layout_height="match_parent" android:layout_margin="4dp" android:textSize="30sp"
                 android:lineSpacingExtra="8dp" app:cornerRadius="28dp" android:text="@string/end_big" />
         </LinearLayout>
     </FrameLayout>
@@ -61,11 +61,11 @@
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"
         android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="4dp">
         <com.google.android.material.button.MaterialButton android:id="@+id/btn_undo" android:layout_width="0dp"
-            android:layout_weight="1" android:layout_height="64dp" android:layout_margin="4dp" android:text="@string/btn_undo"
-            style="@style/Widget.Material3.Button.OutlinedButton" />
+            android:layout_weight="1" android:layout_height="76dp" android:layout_margin="4dp" android:text="@string/btn_undo"
+            android:textSize="16sp" style="@style/Widget.Material3.Button.OutlinedButton" />
         <com.google.android.material.button.MaterialButton android:id="@+id/btn_lobby" android:layout_width="0dp"
-            android:layout_weight="1" android:layout_height="64dp" android:layout_margin="4dp" android:text="@string/btn_lobby"
-            style="@style/Widget.Material3.Button.TonalButton" />
+            android:layout_weight="1" android:layout_height="76dp" android:layout_margin="4dp" android:text="@string/btn_lobby_short"
+            android:textSize="20sp" style="@style/Widget.Material3.Button.TonalButton" />
     </LinearLayout>
 
     <TextView android:id="@+id/lobby_msg" android:layout_width="match_parent" android:layout_height="wrap_content"
