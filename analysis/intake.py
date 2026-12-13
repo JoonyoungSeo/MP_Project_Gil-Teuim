@@ -39,12 +39,24 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .buildings import (
+    ACTIVE_BUILDING_IDS,
+    ACTIVE_ROUTE_BUILDINGS,
+    BUILDING_ALIASES,
+    CARRY_MODES,
+    EXTERNAL_TEST_BUILDINGS,
+    LOBBY_REID_BUILDING_ID,
+    LOBBY_REID_MIN_DISTINCT_LOBBIES,
+    LOBBY_REID_MIN_RIDES_PER_LOBBY,
+    ROUTE_ALL_KINDS,
+    ROUTE_COUNT_KINDS,
+    normalize_building_key,
+)
 from .features import FeatureConfig, extract_feature_matrix
 from .loader import discover_sessions_with_diagnostics, load_session_ref
 from .preprocess import GRAVITY_STD, preprocess_session
-from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median
+from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median, canonical_floor_key
 from .schema import (
-    EXTERNAL_TEST_BUILDINGS,
     POSITIVE_CLASSES,
     VALID_SPLIT_ROLES,
     ExternalTestLockError,
@@ -52,6 +64,7 @@ from .schema import (
     SessionData,
     SessionRef,
     assign_splits,
+    normalize_raw_kind,
 )
 from .windowing import build_session_windows
 
@@ -249,12 +262,14 @@ def _detect_session_anomalies(
         )
         if pos_missing_floor:
             anomalies.append(f"층 라벨 누락: 양성 탑승 중 출발/도착 층 미입력 {pos_missing_floor}건")
-        if session.building_key == "inha_60th":
+        if session.building_key == LOBBY_REID_BUILDING_ID:
             pos_missing_lobby = sum(
                 1 for r in event_rows if r["kind"] in POSITIVE_CLASSES and not r["from_lobby"]
             )
             if pos_missing_lobby:
-                anomalies.append(f"로비 라벨 누락 (A1): 양성 탑승 중 출발 로비 미입력 {pos_missing_lobby}건")
+                anomalies.append(
+                    f"로비 라벨 누락 ({LOBBY_REID_BUILDING_ID}): 양성 탑승 중 출발 로비 미입력 {pos_missing_lobby}건"
+                )
 
     # Too short / too long events
     for r in event_rows:
@@ -434,9 +449,466 @@ def _plot_exploratory_features(
     return out_path.name
 
 
+_KOREAN_KIND_ALIASES: Dict[str, str] = {
+    "엘리베이터": "elevator",
+    "엘베": "elevator",
+    "에스컬레이터": "escalator",
+    "에스컬": "escalator",
+    "계단": "stairs",
+    "대기": "wait",
+    "통과": "pass",
+    "일반": "ordinary",
+}
+
+
+def _normalize_facility_kind(raw_kind: str) -> str:
+    s = (raw_kind or "").strip()
+    if not s:
+        return ""  # Unlike unlabelled event windows, blank exclusions never mean ordinary.
+    if s in _KOREAN_KIND_ALIASES:
+        return _KOREAN_KIND_ALIASES[s]
+    return normalize_raw_kind(s)
+
+
+def _normalize_unavailable_facilities(
+    raw_map: Optional[Dict[str, Sequence[str]]],
+    sessions_meta: Sequence[Dict[str, Any]],
+) -> Dict[str, set[str]]:
+    """Merge CLI/API `--no-facility` overrides with optional per-session `unavailable_facilities` metadata."""
+    merged: Dict[str, set[str]] = defaultdict(set)
+    if raw_map:
+        for raw_bldg, kinds in raw_map.items():
+            bkey = normalize_building_key(raw_bldg, raw_bldg)
+            for k in kinds:
+                nk = _normalize_facility_kind(str(k))
+                if nk in ROUTE_ALL_KINDS:
+                    merged[bkey].add(nk)
+    for item in sessions_meta:
+        bkey = item["building_key"]
+        meta = item.get("raw_meta") or {}
+        if not isinstance(meta, dict):
+            continue
+        raw_list = meta.get("unavailable_facilities") or meta.get("no_facilities") or []
+        if isinstance(raw_list, str):
+            raw_list = [x.strip() for x in raw_list.split(",") if x.strip()]
+        if isinstance(raw_list, list):
+            for k in raw_list:
+                nk = _normalize_facility_kind(str(k))
+                if nk in ROUTE_ALL_KINDS:
+                    merged[bkey].add(nk)
+    return dict(merged)
+
+
+def _parse_no_facility_cli(entries: Optional[Sequence[str]]) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = defaultdict(list)
+    for entry in entries or ():
+        if ":" not in entry:
+            raise ValueError(f"--no-facility must be formatted as '<building>:<kind>' (got {entry!r})")
+        b_raw, k_raw = (part.strip() for part in entry.split(":", 1))
+        # CLI exclusions must name a route alias without an additional location qualifier.
+        station = BUILDING_ALIASES.get(b_raw.lower().replace(" ", "_").replace("-", "_"))
+        if station not in ACTIVE_BUILDING_IDS:
+            raise ValueError(f"--no-facility unknown station {b_raw!r}, expected one of {', '.join(ACTIVE_BUILDING_IDS)}")
+        kind = _normalize_facility_kind(k_raw)
+        if kind not in ROUTE_ALL_KINDS:
+            raise ValueError(f"--no-facility unknown kind {k_raw!r}, expected one of {', '.join(ROUTE_ALL_KINDS)}")
+        out[station].append(kind)
+    return dict(out)
+
+
+def _lobby_progress(sessions: Sequence[SessionData]) -> Dict[str, Any]:
+    """Match button requests (including denied scans) to the next ride within the same session."""
+    counts: Counter[Tuple[str, str]] = Counter()
+    marked: Counter[Tuple[str, str]] = Counter()
+    floor_labels: Dict[str, str] = {}
+    # Preserve the existing name-only totals for consumers of intake_summary.json.
+    by_name: Counter[str] = Counter()
+    marked_by_name: Counter[str] = Counter()
+    total = missing_name = missing_floor = missing_mark = 0
+    for session in sessions:
+        marks = [s.t_request_ns for s in session.scans
+                 if s.source == "lobby_mark" and s.t_request_ns is not None]
+        # The loader returns active events in time order. Intervening rides, including
+        # escalators, consume prior marks. Waiting at the lobby does not.
+        previous_end = session.start_elapsed_ns
+        for ride in session.events:
+            if ride.target_class not in POSITIVE_CLASSES:
+                continue
+            if ride.kind == "elevator":
+                total += 1
+                has_mark = any(previous_end <= t <= ride.t_start_ns for t in marks)
+                if not has_mark:
+                    missing_mark += 1
+                floor_key = canonical_floor_key(ride.from_floor)
+                if floor_key is None:
+                    missing_floor += 1
+                if ride.from_lobby:
+                    by_name[ride.from_lobby] += 1
+                    if has_mark:
+                        marked_by_name[ride.from_lobby] += 1
+                else:
+                    missing_name += 1
+                if floor_key is not None and ride.from_lobby:
+                    floor_labels.setdefault(floor_key, ride.from_floor)
+                    key = (floor_key, ride.from_lobby)
+                    counts[key] += 1
+                    if has_mark:
+                        marked[key] += 1
+            previous_end = max(previous_end, ride.t_end_ns)
+    qualified = sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in marked.values())
+    return {
+        "building_id": LOBBY_REID_BUILDING_ID,
+        "target_min_distinct_lobbies": LOBBY_REID_MIN_DISTINCT_LOBBIES,
+        "target_min_rides_per_lobby": LOBBY_REID_MIN_RIDES_PER_LOBBY,
+        "n_elevator_rides": total,
+        "n_distinct_lobbies": len(counts),
+        "n_lobbies_meeting_min_rides": sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in counts.values()),
+        "n_lobbies_meeting_marked_min": qualified,
+        "missing_from_lobby_count": missing_name,
+        "missing_from_floor_count": missing_floor,
+        "missing_lobby_mark_count": missing_mark,
+        "rides_by_lobby": dict(sorted(by_name.items())),
+        "marked_rides_by_lobby": {name: marked_by_name[name] for name in sorted(by_name)},
+        "by_floor_and_lobby": [
+            {
+                "floor_key": floor, "floor": floor_labels[floor], "lobby": name,
+                "rides": count, "marked_rides": marked[(floor, name)],
+            }
+            for (floor, name), count in sorted(counts.items())
+        ],
+        "ready": qualified >= LOBBY_REID_MIN_DISTINCT_LOBBIES,
+    }
+
+
+def _compute_route_progress(
+    research_sessions: Sequence[SessionData],
+    all_event_rows: Sequence[Dict[str, Any]],
+    locked_external_refs: Sequence[SessionRef],
+    unavailable_facilities: Optional[Dict[str, Sequence[str]]] = None,
+) -> Dict[str, Any]:
+    """Compute per-station progress vs ROUTE_2026-12-13 targets (kind × carry mode).
+
+    Strictly preserves the external test lock: locked `ganseok_stn` sessions are never
+    opened beyond `session.json` metadata (event counts remain `None` / locked).
+    """
+    meta_sources = [
+        {"building_key": s.building_key, "raw_meta": s.raw_meta} for s in research_sessions
+    ] + [
+        {"building_key": r.building_key, "raw_meta": r.raw_meta} for r in locked_external_refs
+    ]
+    no_fac_by_bldg = _normalize_unavailable_facilities(unavailable_facilities, meta_sources)
+
+    sessions_by_bldg: Dict[str, List[SessionData]] = defaultdict(list)
+    for s in research_sessions:
+        sessions_by_bldg[s.building_key].append(s)
+
+    locked_by_bldg: Dict[str, List[SessionRef]] = defaultdict(list)
+    for r in locked_external_refs:
+        locked_by_bldg[r.building_key].append(r)
+
+    events_by_bldg: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for ev in all_event_rows:
+        events_by_bldg[ev["building"]].append(ev)
+
+    stations_out: Dict[str, Dict[str, Any]] = {}
+    for spec in ACTIVE_ROUTE_BUILDINGS:
+        bkey = spec.building_id
+        no_fac_set = no_fac_by_bldg.get(bkey, set())
+        if spec.is_external_test:
+            lrefs = locked_by_bldg.get(bkey, [])
+            sess_carry = Counter()
+            for r in lrefs:
+                c = str(r.raw_meta.get("carry") or "").strip().lower()
+                sess_carry[c if c in CARRY_MODES else "other"] += 1
+            kinds_locked: Dict[str, Dict[str, Any]] = {}
+            for k in ROUTE_COUNT_KINDS:
+                kinds_locked[k] = {
+                    "target": int(spec.targets.get(k, 0)),
+                    "actual": None,
+                    "no_facility": k in no_fac_set,
+                    "locked": True,
+                }
+            kinds_locked["ordinary"] = {
+                "target_min": int(spec.targets.get("ordinary_min", 0)),
+                "actual_min": None,
+                "no_facility": "ordinary" in no_fac_set,
+                "locked": True,
+            }
+            stations_out[bkey] = {
+                "building_id": bkey,
+                "display_name": spec.display_name,
+                "short_name": spec.short_name,
+                "default_split_role": spec.default_split_role,
+                "locked": True,
+                "n_sessions": len(lrefs),
+                "effective_role_counts": dict(Counter(r.split_role for r in lrefs)),
+                "session_carry_counts": {c: int(sess_carry.get(c, 0)) for c in (*CARRY_MODES, "other")},
+                "kinds": kinds_locked,
+                "target_notes": dict(spec.target_notes),
+                "role_note": spec.role_note,
+                "h1_min_per_positive_class": 5,
+            }
+            continue
+
+        b_sessions = sessions_by_bldg.get(bkey, [])
+        b_events = events_by_bldg.get(bkey, [])
+        role_counts = Counter(s.split_role for s in b_sessions)
+        kinds_info: Dict[str, Dict[str, Any]] = {}
+        all_targets_met = role_counts[spec.default_split_role] > 0
+        # The export has no reliable mall/station indicator. Free-form lobby labels
+        # and floor differences alone cannot establish the preregistered breakdown.
+        unverified_subtargets = {
+            kind: note for kind, note in spec.target_notes.items() if kind not in no_fac_set
+        }
+
+        for k in ROUTE_COUNT_KINDS:
+            target = int(spec.targets.get(k, 0))
+            is_no_fac = k in no_fac_set
+            k_evs = [r for r in b_events if r["kind"] == k]
+            actual = len(k_evs)
+            carry_counts = Counter()
+            for r in k_evs:
+                c = str(r.get("carry") or "").strip().lower()
+                carry_counts[c if c in CARRY_MODES else "other"] += 1
+            carry_dict = {c: int(carry_counts.get(c, 0)) for c in (*CARRY_MODES, "other")}
+            max_share: Optional[float] = None
+            dominant_carry: Optional[str] = None
+            balanced: Optional[bool] = None
+            if actual > 0 and not is_no_fac:
+                top_c, top_n = max(carry_dict.items(), key=lambda kv: kv[1])
+                max_share = round(top_n / actual, 3)
+                dominant_carry = top_c
+                balanced = (top_n / actual) <= 0.5 + 1e-9
+            if not is_no_fac and target > 0 and (actual < target or not balanced):
+                all_targets_met = False
+            kinds_info[k] = {
+                "target": target,
+                "actual": actual,
+                "no_facility": is_no_fac,
+                "locked": False,
+                "carry_counts": carry_dict,
+                "max_carry_share": max_share,
+                "dominant_carry": dominant_carry,
+                "carry_balanced": balanced,
+                "note": spec.target_notes.get(k, ""),
+            }
+
+        # Ordinary duration (minutes)
+        ord_target_min = int(spec.targets.get("ordinary_min", 0))
+        ord_no_fac = "ordinary" in no_fac_set
+        ord_evs = [r for r in b_events if r["kind"] == "ordinary"]
+        ord_sec_total = sum(float(r["duration_s"]) for r in ord_evs)
+        ord_min_total = round(ord_sec_total / 60.0, 2)
+        ord_carry_sec: Dict[str, float] = {c: 0.0 for c in (*CARRY_MODES, "other")}
+        for r in ord_evs:
+            c = str(r.get("carry") or "").strip().lower()
+            ord_carry_sec[c if c in CARRY_MODES else "other"] += float(r["duration_s"])
+        ord_carry_min = {c: round(v / 60.0, 2) for c, v in ord_carry_sec.items()}
+        ord_max_share: Optional[float] = None
+        ord_dom: Optional[str] = None
+        ord_bal: Optional[bool] = None
+        if ord_sec_total > 0.0 and not ord_no_fac:
+            top_c, top_s = max(ord_carry_sec.items(), key=lambda kv: kv[1])
+            ord_max_share = round(top_s / ord_sec_total, 3)
+            ord_dom = top_c
+            ord_bal = (top_s / ord_sec_total) <= 0.5 + 1e-9
+        if not ord_no_fac and ord_target_min > 0 and (ord_sec_total < ord_target_min * 60 or not ord_bal):
+            all_targets_met = False
+        kinds_info["ordinary"] = {
+            "target_min": ord_target_min,
+            "actual_min": ord_min_total,
+            "n_events": len(ord_evs),
+            "no_facility": ord_no_fac,
+            "locked": False,
+            "carry_minutes": ord_carry_min,
+            "max_carry_share": ord_max_share,
+            "dominant_carry": ord_dom,
+            "carry_balanced": ord_bal,
+        }
+
+        stations_out[bkey] = {
+            "building_id": bkey,
+            "display_name": spec.display_name,
+            "short_name": spec.short_name,
+            "default_split_role": spec.default_split_role,
+            "locked": False,
+            "n_sessions": len(b_sessions),
+            "effective_role_counts": dict(role_counts),
+            "unverified_subtargets": unverified_subtargets,
+            "kinds": kinds_info,
+            "target_notes": dict(spec.target_notes),
+            "role_note": spec.role_note,
+            "all_targets_met": all_targets_met and not unverified_subtargets,
+        }
+
+    lobby_reid_progress = _lobby_progress(sessions_by_bldg[LOBBY_REID_BUILDING_ID])
+    reid_station = stations_out[LOBBY_REID_BUILDING_ID]
+    if not reid_station["kinds"]["elevator"]["no_facility"] and not lobby_reid_progress["ready"]:
+        reid_station["all_targets_met"] = False
+
+    return {
+        "route_id": "ROUTE_2026-12-13",
+        "stations": stations_out,
+        "lobby_reid_progress": lobby_reid_progress,
+    }
+
+
+def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]:
+    """Render Markdown tables for per-station goal progress and kind × carry balance."""
+    lines: List[str] = []
+    lines.append("## 2. 역별 수집 목표 대비 진행률 (ROUTE 2026-12-13 · 수단 × 휴대방식)")
+    lines.append(
+        "- 기준: 경인선 4개 역(`bupyeong_stn` 학습·로비 재식별, `dongam_stn` 학습, "
+        "`baegun_stn` 검증, `ganseok_stn` 외부 시험 잠금). "
+        "`--no-facility <역>:<수단>` 또는 `session.json` `unavailable_facilities`로 **시설 없음** 항목을 목표에서 제외할 수 있습니다."
+    )
+    lines.append("")
+    lines.append("### 2.1 역별 목표 대비 진행 현황 (수단별)")
+    lines.append("수단별 수량과 시간은 역 전체 합계입니다. 실제 역할별 세션 수는 분할 적용 후의 배정을 나타냅니다.")
+    lines.append("")
+    lines.append("| Station | 기본 역할 | 실제 역할별 세션 수 | Sessions | Elevator | Escalator | Stairs | Wait | Pass | Ordinary (min) | Status |")
+    lines.append("|---|---|---|---:|---|---|---|---|---|---|---|")
+
+    stations = route_progress["stations"]
+    for spec in ACTIVE_ROUTE_BUILDINGS:
+        st = stations[spec.building_id]
+        kinds = st["kinds"]
+        counts = st["effective_role_counts"]
+        observed = ", ".join(
+            f"`{role}` {counts.get(role, 0)}" for role in VALID_SPLIT_ROLES
+            if role == spec.default_split_role or role in counts
+        )
+        prefix = f"| `{spec.building_id}` ({spec.short_name}) | `{spec.default_split_role}` | {observed} | {st['n_sessions']} | "
+        if st["locked"]:
+            def _locked_cell(k: str) -> str:
+                info = kinds[k]
+                if info["no_facility"]:
+                    return "시설 없음 (제외)"
+                t = info["target_min"] if k == "ordinary" else info["target"]
+                unit = "분" if k == "ordinary" else ""
+                return f"잠금 / {t}{unit}"
+
+            status_str = "잠금 유지 (EV·ES 각 5회 미만 시 미확정)"
+            lines.append(
+                f"{prefix}"
+                f"{_locked_cell('elevator')} | {_locked_cell('escalator')} | {_locked_cell('stairs')} | "
+                f"{_locked_cell('wait')} | {_locked_cell('pass')} | {_locked_cell('ordinary')} | {status_str} |"
+            )
+            continue
+
+        def _cell(k: str) -> str:
+            info = kinds[k]
+            if info["no_facility"]:
+                return "시설 없음 (제외)"
+            if k == "ordinary":
+                act_m = info["actual_min"]
+                tgt_m = info["target_min"]
+                return f"{act_m:.1f} / {tgt_m}분"
+            act = info["actual"]
+            tgt = info["target"]
+            note = f" ({st['unverified_subtargets'][k]} 미확인)" if k in st["unverified_subtargets"] else ""
+            if tgt == 0:
+                return f"{act} / 0"
+            return f"{act} / {tgt}{note}"
+
+        status_str = "목표 충족" if st["all_targets_met"] else "수집 진행 중"
+        if st["unverified_subtargets"]:
+            status_str += " · 세부 목표 별도 확인 필요"
+        if st["n_sessions"] and not counts.get(spec.default_split_role):
+            status_str += " · 기본 역할 세션 없음"
+        lines.append(
+            f"{prefix}"
+            f"{_cell('elevator')} | {_cell('escalator')} | {_cell('stairs')} | "
+            f"{_cell('wait')} | {_cell('pass')} | {_cell('ordinary')} | {status_str} |"
+        )
+    lines.append("")
+
+    # Table 2.2: Kind × Carry mode matrix
+    lines.append("### 2.2 역별 수단 × 휴대방식 균형 점검 (각 수단에서 단일 방식 50% 이하 목표)")
+    lines.append("| Station | Kind | Target | Total | hand_view | hand_swing | pocket | bag | Other/Blank | Balance (≤50%) |")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---|")
+    for spec in ACTIVE_ROUTE_BUILDINGS:
+        st = stations[spec.building_id]
+        if st["locked"]:
+            sc = st["session_carry_counts"]
+            lines.append(
+                f"| `{spec.building_id}` ({spec.short_name}) | *(잠금 · 세션 메타)* | EV8·ES8 | {st['n_sessions']}세션 | "
+                f"{sc['hand_view']} | {sc['hand_swing']} | {sc['pocket']} | {sc['bag']} | {sc['other']} | "
+                "잠금 유지 (이벤트 미열람) |"
+            )
+            continue
+        kinds = st["kinds"]
+        for k in ROUTE_ALL_KINDS:
+            info = kinds[k]
+            if info["no_facility"]:
+                lines.append(
+                    f"| `{spec.building_id}` ({spec.short_name}) | `{k}` | 시설 없음 | - | - | - | - | - | - | 목표 제외 |"
+                )
+                continue
+            if k == "ordinary":
+                tgt_s = f"{info['target_min']}분"
+                tot_v = info["actual_min"]
+                if info["target_min"] == 0 and tot_v == 0:
+                    continue
+                cm = info["carry_minutes"]
+                if tot_v == 0:
+                    bal_s = "미수집"
+                elif info["carry_balanced"] is None:
+                    bal_s = f"단일({info['n_events']}건)"
+                elif info["carry_balanced"]:
+                    bal_s = f"OK (최대 {info['max_carry_share']*100:.0f}%)"
+                else:
+                    bal_s = f"**편중** (`{info['dominant_carry']}` {info['max_carry_share']*100:.0f}% > 50%)"
+                lines.append(
+                    f"| `{spec.building_id}` ({spec.short_name}) | `{k}` (분) | {tgt_s} | {tot_v:.1f} | "
+                    f"{cm['hand_view']:.1f} | {cm['hand_swing']:.1f} | {cm['pocket']:.1f} | {cm['bag']:.1f} | "
+                    f"{cm['other']:.1f} | {bal_s} |"
+                )
+            else:
+                tgt = info["target"]
+                tot = info["actual"]
+                if tgt == 0 and tot == 0:
+                    continue
+                cc = info["carry_counts"]
+                if tot == 0:
+                    bal_s = "미수집"
+                elif info["carry_balanced"] is None:
+                    bal_s = "단일(1건)"
+                elif info["carry_balanced"]:
+                    bal_s = f"OK (최대 {info['max_carry_share']*100:.0f}%)"
+                else:
+                    bal_s = f"**편중** (`{info['dominant_carry']}` {info['max_carry_share']*100:.0f}% > 50%)"
+                lines.append(
+                    f"| `{spec.building_id}` ({spec.short_name}) | `{k}` | {tgt} | {tot} | "
+                    f"{cc['hand_view']} | {cc['hand_swing']} | {cc['pocket']} | {cc['bag']} | {cc['other']} | {bal_s} |"
+                )
+    lines.append("")
+
+    # Lobby re-ID readiness bullet
+    lp = route_progress["lobby_reid_progress"]
+    lobby_detail = ", ".join(
+        f"`{r['floor']} / {r['lobby']}` {r['marked_rides']}/{r['rides']}회"
+        for r in lp["by_floor_and_lobby"]
+    ) or "없음"
+    marked = lp["n_elevator_rides"] - lp["missing_lobby_mark_count"]
+    ready_str = "충족" if lp["ready"] else "미충족"
+    lines.append(
+        f"- **로비 재식별 준비도 (`{lp['building_id']}`)**: **{ready_str}** — "
+        f"서로 다른 엘리베이터 승강장 {lp['n_distinct_lobbies']}곳 "
+        f"(로비 도착 버튼 기록 {marked}/{lp['n_elevator_rides']}회, "
+        f"기록이 있는 탑승 {lp['target_min_rides_per_lobby']}회 이상인 승강장 "
+        f"{lp['n_lobbies_meeting_marked_min']}/{lp['target_min_distinct_lobbies']}곳, "
+        f"출발층·로비별 기록/탑승 {lobby_detail}, 출발층 미입력 {lp['missing_from_floor_count']}건, "
+        f"로비 미입력 {lp['missing_from_lobby_count']}건)"
+    )
+    lines.append("")
+    return lines
+
+
 def run_intake(
     raw_dir: Path | str,
     out_dir: Path | str,
+    unavailable_facilities: Optional[Dict[str, Sequence[str]]] = None,
 ) -> Dict[str, Any]:
     """Run data quality intake & train-only exploratory inspection on collected session ZIPs/folders.
 
@@ -652,6 +1124,13 @@ def run_intake(
     fig_timelines = _plot_sample_event_timelines(sessions_by_id, prep_by_id, all_event_rows, fig_dir / "intake_event_signals.png")
     fig_features = _plot_exploratory_features(X_exp, feat_names, raw_kinds, fig_dir / "intake_exploratory_features.png")
 
+    route_progress = _compute_route_progress(
+        research_sessions=research_sessions,
+        all_event_rows=all_event_rows,
+        locked_external_refs=locked_external_refs,
+        unavailable_facilities=unavailable_facilities,
+    )
+
     is_synthetic = any(r.is_synthetic for r in refs)
     summary: Dict[str, Any] = {
         "is_synthetic_run": is_synthetic,
@@ -666,6 +1145,7 @@ def run_intake(
         "n_events_total": len(all_event_rows),
         "n_train_sessions_exploratory": len(train_research_sessions),
         "n_windows_exploratory": len(train_windows),
+        "route_progress": route_progress,
         "sessions": session_summaries,
         "events": all_event_rows,
         "exploratory_feature_summary": feat_summary_by_kind,
@@ -692,8 +1172,9 @@ def run_intake(
 
     if locked_external_refs:
         locked_ids = ", ".join(f"`{r.session_id}`" for r in locked_external_refs)
+        ext_label = ", ".join(sorted(EXTERNAL_TEST_BUILDINGS))
         lines.append(
-            f"> **외부 시험 건물 B(`ganseok_stn`) 잠금 유지**: {len(locked_external_refs)}개 세션({locked_ids})은 "
+            f"> **외부 시험 건물 B(`{ext_label}`) 잠금 유지**: {len(locked_external_refs)}개 세션({locked_ids})은 "
             "모델 동결 전 보호를 위해 열지 않았습니다."
         )
         lines.append("")
@@ -711,8 +1192,11 @@ def run_intake(
         )
     lines.append("")
 
+    # Route target progress (kind × carry)
+    lines.extend(_render_route_progress_markdown(route_progress))
+
     # Anomalies section
-    lines.append("## 2. 이상치 및 수집 경고")
+    lines.append("## 3. 이상치 및 수집 경고")
     any_anom = False
     for s in session_summaries:
         if not s["anomalies"]:
@@ -727,7 +1211,7 @@ def run_intake(
         lines.append("")
 
     # Sensor Hz & Gaps + Wi-Fi age distribution
-    lines.append("## 3. 센서별 실효 Hz·공백 및 Wi-Fi 관측 나이 분포")
+    lines.append("## 4. 센서별 실효 Hz·공백 및 Wi-Fi 관측 나이 분포")
     lines.append("| Session | ACC Hz | GRV Hz | PRS Hz | Max Gap (ms) | Gaps > 0.5 s | Wi-Fi Rows | Age Med (ms) | Age p95 (ms) | >5 s | >15 s |")
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for s in session_summaries:
@@ -748,7 +1232,7 @@ def run_intake(
     lines.append("")
 
     # Event kind summary
-    lines.append("## 4. 이벤트 종류별 개수·길이 및 기압 변화(층 추정)")
+    lines.append("## 5. 이벤트 종류별 개수·길이 및 기압 변화(층 추정)")
     agg_cnt: Counter[str] = Counter()
     agg_dur: Dict[str, float] = defaultdict(float)
     for r in all_event_rows:
@@ -771,7 +1255,7 @@ def run_intake(
 
     # Per-event detail table (first 50)
     if all_event_rows:
-        lines.append("### 4.1 이벤트별 기압 변화량(ΔP · 추정 층 수) 및 가속도 변동")
+        lines.append("### 5.1 이벤트별 기압 변화량(ΔP · 추정 층 수) 및 가속도 변동")
         lines.append("| Session | Event | Kind | Dur (s) | Floors (From→To) | Lobby | ΔP (hPa) | Est ΔFloors | std(\\|\\|acc\\|\\|) |")
         lines.append("|---|---|---|---:|---|---|---:|---:|---:|")
         for r in all_event_rows[:50]:
@@ -786,7 +1270,7 @@ def run_intake(
         lines.append("")
 
     # Exploratory causal feature distributions (strictly train split only)
-    lines.append("## 5. 탐색용(Exploratory) 특징 분포 (`train` 분할 전용 · 모델 학습·평가 미수행)")
+    lines.append("## 6. 탐색용(Exploratory) 특징 분포 (`train` 분할 전용 · 모델 학습·평가 미수행)")
     if fig_features:
         lines.append(f"![Exploratory Feature Distributions](figures/{fig_features})")
         lines.append("")
@@ -813,12 +1297,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Gil-Teuim (길트임) Data Intake, QC, and Train-Only Exploratory Report")
     p.add_argument("--raw", required=True, help="Directory of collected session ZIPs/folders (e.g. ~/GilTeuim_data/raw)")
     p.add_argument("--out", required=True, help="Output directory for intake_report.md and PNG figures")
+    p.add_argument(
+        "--no-facility",
+        action="append",
+        default=[],
+        metavar="BUILDING:KIND",
+        help="Mark a station's facility as absent ('시설 없음', excluded from target), e.g. baegun_stn:stairs or 백운역:계단",
+    )
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_arg_parser().parse_args(argv)
-    res = run_intake(raw_dir=args.raw, out_dir=args.out)
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    try:
+        unavail = _parse_no_facility_cli(args.no_facility)
+    except ValueError as exc:
+        parser.error(str(exc))
+    res = run_intake(raw_dir=args.raw, out_dir=args.out, unavailable_facilities=unavail)
     print(f"Intake report generated: {res['report_path']}")
     print(f"Sessions inspected: {res['n_sessions_inspected']} | Locked B: {res['external_b_locked_count']} | Exploratory train-only: {res['exploratory_train_only']}")
     return 0
