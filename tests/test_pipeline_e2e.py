@@ -126,7 +126,7 @@ def test_full_factorial_and_gbm_options(tmp_path: Path) -> None:
     assert "gbm_state" in gbm_export and len(gbm_export["gbm_state"]["trees"]) > 0
 
     # Changing a training label must change GBM freeze_hash (proving fitted trees are included in the freeze!)
-    ev_path = data_dir / "a1_train_01" / "events.csv"
+    ev_path = data_dir / "bupyeong_train_01" / "events.csv"
     orig_txt = ev_path.read_text(encoding="utf-8")
     ev_path.write_text(orig_txt.replace(",elevator,", ",stairs,", 1), encoding="utf-8")
     res_gbm2 = run_pipeline(data_dir, tmp_path / "out_gbm_mut", classifier_type="gbm", n_bootstrap=50)

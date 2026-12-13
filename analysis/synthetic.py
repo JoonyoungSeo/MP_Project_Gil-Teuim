@@ -160,8 +160,10 @@ def generate_synthetic_session(
     # Building-dependent ambient magnetic baseline (unseen B has shifted geomagnetic field)
     if building_key == "ganseok_stn":
         mag_base = 54.0
-    elif building_key == "inha_univ_stn":
+    elif building_key in ("dongam_stn", "inha_univ_stn"):
         mag_base = 47.0
+    elif building_key == "baegun_stn":
+        mag_base = 49.0
     else:
         mag_base = 43.0
 
@@ -493,7 +495,8 @@ def generate_synthetic_session(
 
 
 def generate_full_synthetic_dataset(out_dir: Path, seed: int = 100) -> Path:
-    """Generate a full multi-building synthetic dataset (A1 inha_60th, A2 inha_univ_stn, B ganseok_stn)."""
+    """Generate a full multi-building synthetic dataset for the 4-station route
+    (bupyeong_stn, dongam_stn, baegun_stn, and external test ganseok_stn)."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -533,14 +536,14 @@ def generate_full_synthetic_dataset(out_dir: Path, seed: int = 100) -> Path:
     ]
 
     configs = [
-        ("a1_train_01", "inha_60th", "2026-12-05T10:00:00+09:00", "train", "hand_view", a1_schedule, False, False),
-        ("a1_train_02", "inha_60th", "2026-12-06T10:00:00+09:00", "train", "pocket", a1_schedule, False, True),
-        ("a2_train_01", "inha_univ_stn", "2026-12-05T14:00:00+09:00", "train", "hand_swing", a2_schedule, True, False),
-        ("a2_train_02", "inha_univ_stn", "2026-12-06T14:00:00+09:00", "train", "pocket", a2_schedule, True, False),
-        ("a1_val_01", "inha_60th", "2026-12-07T10:00:00+09:00", "val", "pocket", a1_schedule, False, False),
-        ("a2_val_01", "inha_univ_stn", "2026-12-07T14:00:00+09:00", "val", "hand_swing", a2_schedule, True, False),
-        ("a1_test_01", "inha_60th", "2026-12-08T10:00:00+09:00", "test_internal", "bag", a1_schedule, False, False),
-        ("a2_test_01", "inha_univ_stn", "2026-12-08T14:00:00+09:00", "test_internal", "pocket", a2_schedule, True, True),
+        ("bupyeong_train_01", "bupyeong_stn", "2026-12-05T10:00:00+09:00", "train", "hand_view", a1_schedule, False, False),
+        ("bupyeong_train_02", "bupyeong_stn", "2026-12-06T10:00:00+09:00", "train", "pocket", a1_schedule, False, True),
+        ("dongam_train_01", "dongam_stn", "2026-12-05T14:00:00+09:00", "train", "hand_swing", a2_schedule, True, False),
+        ("dongam_train_02", "dongam_stn", "2026-12-06T14:00:00+09:00", "train", "pocket", a2_schedule, True, False),
+        ("baegun_val_01", "baegun_stn", "2026-12-07T10:00:00+09:00", "val", "pocket", a1_schedule, False, False),
+        ("baegun_val_02", "baegun_stn", "2026-12-07T14:00:00+09:00", "val", "hand_swing", a2_schedule, True, False),
+        ("bupyeong_test_01", "bupyeong_stn", "2026-12-08T10:00:00+09:00", "test_internal", "bag", a1_schedule, False, False),
+        ("dongam_test_01", "dongam_stn", "2026-12-08T14:00:00+09:00", "test_internal", "pocket", a2_schedule, True, True),
         ("b_ext_01", "ganseok_stn", "2026-12-09T10:00:00+09:00", "test_external", "pocket", b_schedule, True, False),
         ("b_ext_02", "ganseok_stn", "2026-12-10T10:00:00+09:00", "test_external", "hand_swing", b_schedule, True, False),
     ]

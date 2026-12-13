@@ -11,6 +11,19 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .buildings import (
+    ACTIVE_BUILDING_IDS,
+    ACTIVE_ROUTE_BUILDINGS,
+    BUILDING_ALIASES,
+    BUILDINGS_BY_ID,
+    CARRY_MODES,
+    DEFAULT_SPLIT_ROLE_BY_BUILDING,
+    DEV_BUILDINGS,
+    EXTERNAL_TEST_BUILDINGS,
+    LOBBY_REID_BUILDING_ID,
+    normalize_building_key,
+)
+
 KST = timezone(timedelta(hours=9))
 
 TARGET_CLASSES: Tuple[str, ...] = ("neither", "elevator", "escalator")
@@ -37,29 +50,6 @@ RAW_KIND_TO_TARGET: Dict[str, str] = {
 HARD_NEGATIVE_KINDS: Tuple[str, ...] = ("wait", "pass")
 STAIRS_AND_DOOR_KINDS: Tuple[str, ...] = ("stairs", "wait", "pass")
 VALID_SPLIT_ROLES: Tuple[str, ...] = ("train", "val", "test_internal", "test_external", "dev")
-DEV_BUILDINGS = {"dev_home"}
-EXTERNAL_TEST_BUILDINGS = {"ganseok_stn"}
-
-BUILDING_ALIASES: Dict[str, str] = {
-    "inha_60th": "inha_60th",
-    "a1": "inha_60th",
-    "a1_inha_60th": "inha_60th",
-    "inha60th": "inha_60th",
-    "60th": "inha_60th",
-    "인하대60주년기념관": "inha_60th",
-    "inha_univ_stn": "inha_univ_stn",
-    "a2": "inha_univ_stn",
-    "a2_inha_univ_stn": "inha_univ_stn",
-    "inha_stn": "inha_univ_stn",
-    "인하대역": "inha_univ_stn",
-    "ganseok_stn": "ganseok_stn",
-    "b": "ganseok_stn",
-    "b_ganseok_stn": "ganseok_stn",
-    "ganseok": "ganseok_stn",
-    "간석역": "ganseok_stn",
-    "dev_home": "dev_home",
-    "개발_테스트(집)": "dev_home",
-}
 
 PREREG_BOOTSTRAP_REPLICATES = 2000
 PREREG_BOOTSTRAP_SEED = 42
@@ -77,36 +67,6 @@ PREREG_CRITERIA: Dict[str, float] = {
 
 class ExternalTestLockError(RuntimeError):
     """Raised when attempting to access external test building B without a valid freeze lock."""
-
-
-def normalize_building_key(building_id: Any, building_name: Optional[str] = None) -> str:
-    """Normalize building identifier/name into canonical building key.
-
-    Prioritizes canonical `building_id` (e.g. `inha_60th`, `ganseok_stn`, `dev_home`) before
-    human display `building_name` so Android presets with Korean display names always resolve cleanly.
-    """
-    candidates: List[str] = []
-    if building_id is not None and str(building_id).strip() != "":
-        candidates.append(str(building_id).strip())
-    if building_name and str(building_name).strip() != "":
-        candidates.append(str(building_name).strip())
-
-    for raw in candidates:
-        low = raw.lower().replace(" ", "_").replace("-", "_")
-        if low in BUILDING_ALIASES:
-            return BUILDING_ALIASES[low]
-        for alias, canonical in BUILDING_ALIASES.items():
-            if alias in low and len(alias) >= 4:
-                return canonical
-
-    # Prefer non-numeric string building_id over display name if both are present
-    if building_id is not None:
-        bid_str = str(building_id).strip()
-        if bid_str and not bid_str.isdigit():
-            return bid_str.lower().replace(" ", "_")
-    if candidates:
-        return candidates[0].lower().replace(" ", "_")
-    return "unknown"
 
 
 def normalize_raw_kind(kind: str) -> str:
@@ -314,9 +274,10 @@ def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
 
     Priority:
     1. Explicit session.json `split_role` if valid (`train`, `val`, `test_internal`, `test_external`).
-    2. Building & KST date fallback:
-       - External building (`ganseok_stn`) -> always `test_external`.
-       - Other buildings -> sort unique KST dates ascending per building:
+    2. Configured building default split role (`DEFAULT_SPLIT_ROLE_BY_BUILDING` in `analysis/buildings.py`:
+       `bupyeong_stn` -> `train`, `dongam_stn` -> `train`, `baegun_stn` -> `val`, `ganseok_stn` -> `test_external`).
+    3. Legacy / unconfigured building KST date fallback:
+       - Sort unique KST dates ascending per building:
          * 1 date  -> train
          * 2 dates -> [train, val]
          * 3 dates -> [train, val, test_internal]
@@ -352,6 +313,8 @@ def assign_splits(sessions: Sequence[Any]) -> Dict[str, str]:
             assigned[s.session_id] = role
         elif s.building_key in EXTERNAL_TEST_BUILDINGS:
             assigned[s.session_id] = "test_external"
+        elif s.building_key in DEFAULT_SPLIT_ROLE_BY_BUILDING:
+            assigned[s.session_id] = DEFAULT_SPLIT_ROLE_BY_BUILDING[s.building_key]
         else:
             unresolved_by_bldg.setdefault(s.building_key, []).append(s)
 

@@ -10,6 +10,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .buildings import EXTERNAL_TEST_BUILDINGS, LOBBY_REID_BUILDING_ID
 from .preprocess import GRAVITY_STD
 from .schema import POSITIVE_CLASSES, TARGET_CLASSES, PreprocessedSession, PredictedEvent, SessionData
 
@@ -341,10 +342,11 @@ def generate_report(
         )
         lines.append("")
 
+    ext_bldg_label = ", ".join(sorted(EXTERNAL_TEST_BUILDINGS))
     lines.append("## 1. 실행 요약 및 외부 시험(건물 B) 잠금 상태")
     lines.append(f"- **분류기**: `{results['classifier_type']}`")
     lines.append(f"- **동결 해시 (SHA-256)**: `{results['freeze_hash']}`")
-    lines.append(f"- **외부 시험 건물 B (`ganseok_stn`) 상태**: `{results['external_test_status']}`")
+    lines.append(f"- **외부 시험 건물 B (`{ext_bldg_label}`) 상태**: `{results['external_test_status']}`")
     lines.append(f"- **비교 모델 수**: {len(results['model_names'])} (`{', '.join(results['model_names'])}`)")
     lines.append("")
 
@@ -482,7 +484,7 @@ def generate_report(
     elif str(results.get("external_test_status", "")).startswith("UNLOCKED"):
         lines.append(
             "### 사전 등록 H1 판정 결과 (외부 시험 건물 B): **`INCONCLUSIVE`**\n"
-            "- 외부 시험 잠금이 해제되었으나 평가 가능한 건물 B(`ganseok_stn`) 세션이 0개입니다."
+            f"- 외부 시험 잠금이 해제되었으나 평가 가능한 건물 B(`{ext_bldg_label}`) 세션이 0개입니다."
         )
     else:
         lines.append(
@@ -517,7 +519,25 @@ def generate_report(
     if reid:
         win_s = reid.get("primary_wifi_max_age_s", 15.0)
         win_lbl = f"{int(win_s)}s" if float(win_s).is_integer() else f"{win_s:g}s"
-        lines.append("## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 (Wi-Fi 포함 vs 제외)")
+        reid_bldg = (reid.get("with_wifi") or {}).get("target_building") or LOBBY_REID_BUILDING_ID
+        reid_split = reid.get("eval_split", "test_internal")
+        lines.append(f"## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 — `{reid_bldg}` (`{reid_split}`, Wi-Fi 포함 vs 제외)")
+        if reid_split == "train_loso":
+            primary = reid["with_wifi"]
+            lines.append(
+                f"- 세션 단위 교차 평가(LOSO)에서 탐지기를 실행한 세션은 {primary['n_detector_sessions']}/"
+                f"{primary['n_sessions_evaluated']}개입니다. 미탐 수는 이 세션에서만 집계합니다. "
+                "평가 세션은 전처리 통계 산출, 탐지기 학습, 로비 템플릿 생성에서 제외합니다."
+            )
+            unavailable = reid.get("unavailable_detector_sessions", [])
+            if unavailable and primary["n_sessions_evaluated"] >= 2:
+                lines.append(f"- 평가 창 또는 학습 클래스 부족으로 탐지기 평가 불가 {len(unavailable)}개 세션 "
+                             f"({', '.join(unavailable)}). 실제 탑승과 주석은 전체 집계에 포함합니다.")
+            lines.append(
+                f"- 실제 탑승 {primary['n_true_rides']}건 중 도착층 기록 {primary['n_true_with_arrival_gt']}건 "
+                f"({_fmt_pct(primary['arrival_gt_completeness'])}), 출발 로비 기록 "
+                f"{primary['n_true_with_lobby_gt']}건 ({_fmt_pct(primary['lobby_gt_completeness'])})"
+            )
         lines.append(
             f"- Wi-Fi 규칙: 승차 전 수신 완료(`t_recv <= t_board`) 스캔 중 `t_seen >= t_board - {win_lbl}` 관측만 사용 "
             "(승차 이후 수신 스캔 사용 금지)."
