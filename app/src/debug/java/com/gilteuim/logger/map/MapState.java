@@ -1,5 +1,6 @@
 package com.gilteuim.logger.map;
 
+import com.gilteuim.logger.core.RoutePlan;
 import com.gilteuim.logger.data.BuildingEntity;
 import com.gilteuim.logger.data.FacilityEntity;
 import com.gilteuim.logger.data.RideCandidateEntity;
@@ -78,6 +79,10 @@ final class MapState {
         Status status(long activeId, boolean registered) {
             if (building.id == activeId && activeId > 0) return Status.ACTIVE;
             return monitored(registered) ? Status.WAITING : Status.OFF;
+        }
+
+        boolean browsable(long activeId) {
+            return (activeId > 0 && activeId == building.id) || !RoutePlan.isHidden(building.code);
         }
 
         boolean matches(String query, Status filter, Status status) {

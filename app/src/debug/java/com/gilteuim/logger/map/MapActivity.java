@@ -344,7 +344,9 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                     if (selected < 0) {
                         place = snapshot.find(active);
                         if (place == null || !place.located()) {
-                            for (Place p : snapshot.places()) if (p.located()) { place = p; break; }
+                            for (Place p : snapshot.places()) {
+                                if (p.browsable(active) && p.located()) { place = p; break; }
+                            }
                         }
                     }
                     if (place != null && place.located()) focus(place);
@@ -373,7 +375,9 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
             if (p.monitored(monitoring)) waiting = true;
-            if (p != detail && !p.matches(query.getText().toString(), filter, state)) continue;
+            // Direct ride links may still open historical buildings by ID.
+            if (p != detail && (!p.browsable(active)
+                    || !p.matches(query.getText().toString(), filter, state))) continue;
             matches.add(p);
             BuildingEntity b = p.building;
             if (p.located()) {

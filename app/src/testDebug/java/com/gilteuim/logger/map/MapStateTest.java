@@ -52,6 +52,21 @@ public class MapStateTest {
         assertFalse(place.located());
     }
 
+    @Test public void retiredPresetsRemainAddressableButOnlyActiveOnesAreListed() {
+        MapRepository.Snapshot data = new MapRepository.Snapshot(List.of(place), null, 0, List.of());
+        for (String code : List.of("inha_60th", "inha_univ_stn")) {
+            building.code = code;
+            assertFalse(place.browsable(-1));
+            assertFalse(place.browsable(4));
+            assertTrue(place.browsable(3));
+            assertSame(place, data.find(3));
+        }
+        building.code = "ganseok_stn";
+        assertTrue(place.browsable(-1));
+        building.code = "custom_3";
+        assertTrue(place.browsable(-1));
+    }
+
     @Test public void stationFallbackIsDisplayOnlyAndCannotEnableMonitoring() {
         building.latitude = building.longitude = null;
         for (String station : List.of("bupyeong_stn", "dongam_stn", "baegun_stn", "ganseok_stn")) {

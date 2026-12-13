@@ -71,7 +71,9 @@ final class MapCard {
         boolean running = status == MapState.Status.ACTIVE;
         String text = running ? host.getString(R.string.detect_stop)
                 : AppState.detecting ? AppState.detectBuildingName + " 감지 중" : host.getString(R.string.detect_start_now);
-        button(text, () -> host.toggle(id)).setEnabled(!AppState.detectStopping && (running || !AppState.detecting));
+        if (p.browsable(AppState.detecting ? AppState.detectBuildingId : -1)) {
+            button(text, () -> host.toggle(id)).setEnabled(!AppState.detectStopping && (running || !AppState.detecting));
+        }
         button(p.located() ? host.getString(R.string.map_edit) : "지도 중심에 위치 지정", () -> host.edit(p));
         button("시설 기록", () -> host.startActivity(new Intent(host, BuildingDetailActivity.class)
                 .putExtra(BuildingDetailActivity.EXTRA_BUILDING_ID, id)));
