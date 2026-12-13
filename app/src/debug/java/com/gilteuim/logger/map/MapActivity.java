@@ -123,7 +123,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         map = BuildConfig.USE_GOOGLE_MAPS
                 ? new GoogleBuildingMap(findViewById(R.id.map_canvas), this)
                 : new OsmBuildingMap(findViewById(R.id.map_canvas), this);
-        credit.setVisibility(BuildConfig.USE_GOOGLE_MAPS ? View.GONE : View.VISIBLE);
+        if (BuildConfig.USE_GOOGLE_MAPS) ((TextView) credit).setText(R.string.station_credit);
         bindSheet();
         bindControls();
         if (state == null) {
@@ -181,7 +181,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
 
     private void positionButtons() {
         map.viewport(draft == null ? top.getHeight() : 0, Math.max(0, canvas.getHeight() - sheet.getTop()));
-        credit.setY(Math.max(0, sheet.getTop() - credit.getHeight() - dp(6)));
+        credit.setY(Math.max(0, sheet.getTop() - credit.getHeight() - dp(BuildConfig.USE_GOOGLE_MAPS ? 36 : 6)));
         locate.setY(sheet.getTop() - locate.getHeight() - dp(10));
         locate.setVisibility(draft == null && locate.getY() > top.getBottom() ? View.VISIBLE : View.INVISIBLE);
     }
@@ -344,6 +344,11 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                     if (selected < 0) {
                         place = snapshot.find(active);
                         if (place == null || !place.located()) {
+                            StationOverview overview = StationOverview.from(snapshot.places());
+                            if (overview != null) {
+                                focusStations(overview);
+                                return;
+                            }
                             for (Place p : snapshot.places()) {
                                 if (p.browsable(active) && p.located()) { place = p; break; }
                             }
@@ -359,6 +364,9 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         top.setVisibility(draft == null ? View.VISIBLE : View.GONE);
         positionButtons();
         if (draft != null) {
+            if (BuildConfig.USE_GOOGLE_MAPS) {
+                credit.setVisibility(MapState.STATIONS.containsValue(draft) ? View.VISIBLE : View.GONE);
+            }
             card.header(editingId > 0 ? "반경 편집" : "건물 추가", "취소", this::cancelEdit, true);
             preview();
             return;
@@ -370,7 +378,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         Place detail = snapshot.find(selected);
         List<Pin> pins = new ArrayList<>();
         List<Place> matches = new ArrayList<>();
-        boolean waiting = false;
+        boolean waiting = false, approximate = false;
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
@@ -386,8 +394,11 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                     case WAITING -> R.color.map_wait;
                     case OFF -> R.color.map_off;
                 });
-                pins.add(new Pin(b.id, p.position(), MapState.radius(b.geofenceRadiusM),
-                        color, b.name, "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators));
+                approximate |= p.approximate();
+                String counts = p == detail
+                        ? "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators
+                        : "EV " + p.counts.elevators + " · ES " + p.counts.escalators;
+                pins.add(new Pin(b.id, p.position(), MapState.radius(b.geofenceRadiusM), color, b.name, counts));
             }
         }
         status.setText(switch (MapState.banner(active > 0, foreground, waiting)) {
@@ -396,6 +407,7 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
             case ON -> "● 백그라운드 감지 켜짐";
             case OFF -> "○ 백그라운드 감지 꺼짐";
         });
+        if (BuildConfig.USE_GOOGLE_MAPS) credit.setVisibility(approximate ? View.VISIBLE : View.GONE);
         map.render(pins, selected);
         if (detail != null) {
             card.detail(detail, detail.status(active, monitoring), snapshot.candidate());
@@ -435,6 +447,16 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         int bottom = half ? canvas.getHeight() / 2 : canvas.getHeight() - behavior.getPeekHeight();
         int start = draft == null ? top.getHeight() : 0;
         return Math.max(0, (start + bottom - dp(32)) / 2);
+    }
+
+    private void focusStations(StationOverview overview) {
+        canvas.post(() -> {
+            if (!visible || selected > 0 || draft != null) return;
+            float density = getResources().getDisplayMetrics().density;
+            int height = canvas.getHeight() - top.getHeight() - behavior.getPeekHeight();
+            double zoom = overview.zoom(canvas.getWidth() / density, height / density);
+            map.focus(overview.center(), zoom, centerY(false) - canvas.getHeight() / 2);
+        });
     }
 
     private void focus(Place p) {

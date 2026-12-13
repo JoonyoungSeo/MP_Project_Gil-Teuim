@@ -20,6 +20,7 @@
     <string name="map_building">건물 이름</string>
     <string name="map_radius">감지 반경 (미터)</string>
     <string name="map_trial">시험용 모델</string>
+    <string name="station_credit">역 위치 © OpenStreetMap contributors</string>
     <string name="map_credit">© OpenStreetMap contributors</string>
     <string name="map_permission_title">탑승 알림을 받으려면</string>
     <string name="map_permission_info">등록한 건물에 들어갈 때 자동으로 감지를 시작할 수 있어요. 필요한 권한을 하나씩 확인해 주세요.</string>

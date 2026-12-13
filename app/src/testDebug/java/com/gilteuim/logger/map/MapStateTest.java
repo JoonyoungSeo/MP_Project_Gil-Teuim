@@ -9,6 +9,7 @@ import com.gilteuim.logger.data.RideCandidateEntity;
 
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class MapStateTest {
@@ -80,6 +81,30 @@ public class MapStateTest {
         }
         building.code = "custom_3";
         assertFalse(place.located());
+    }
+
+    @Test public void overviewFramesAllStationCirclesAndIgnoresUnrelatedBuildings() {
+        List<MapState.Place> stations = new ArrayList<>();
+        for (String code : MapState.STATIONS.keySet()) {
+            BuildingEntity station = new BuildingEntity();
+            station.code = code;
+            stations.add(new MapState.Place(station, List.of(), List.of()));
+        }
+        building.latitude = 0.0;
+        stations.add(place);
+        StationOverview overview = StationOverview.from(stations);
+        assertNotNull(overview);
+        assertEquals(37.477183, overview.center().lat(), 0.000001);
+        assertEquals(126.7083836, overview.center().lon(), 0.000001);
+        double cos = Math.cos(Math.toRadians(overview.center().lat()));
+        double scale = Math.pow(2, overview.zoom(384, 520)) / (156543.03392 * cos);
+        for (BuildingMap.Position p : MapState.STATIONS.values()) {
+            assertTrue((Math.abs(p.lon() - overview.center().lon()) * 111320 * cos + 200) * scale < 143);
+            assertTrue((Math.abs(p.lat() - overview.center().lat()) * 111320 + 200) * scale < 189);
+        }
+        assertNull(StationOverview.from(List.of(place)));
+        stations.get(0).building.geofenceRadiusM = 500;
+        assertTrue(StationOverview.from(stations).zoom(384, 520) < overview.zoom(384, 520));
     }
 
     @Test public void adjustedStationCoordinatesWinOverApproximateDefaults() {

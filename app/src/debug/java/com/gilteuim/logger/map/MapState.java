@@ -32,13 +32,13 @@ final class MapState {
         }
     }
 
-    // Approximate public station coordinates. Source links are in the commit and PR.
+    // Approximate station buildings from OpenStreetMap contributors, via Nominatim.
     // Only the map sees these defaults. Registration still requires an explicit save.
     static final Map<String, BuildingMap.Position> STATIONS = Map.of(
-            "bupyeong_stn", new BuildingMap.Position(37.4895528, 126.7240722),
-            "dongam_stn", new BuildingMap.Position(37.47167, 126.70334),
-            "baegun_stn", new BuildingMap.Position(37.48356, 126.70763),
-            "ganseok_stn", new BuildingMap.Position(37.46469, 126.69407));
+            "bupyeong_stn", new BuildingMap.Position(37.4895879, 126.7233791),
+            "dongam_stn", new BuildingMap.Position(37.4711034, 126.7028727),
+            "baegun_stn", new BuildingMap.Position(37.4834750, 126.7075117),
+            "ganseok_stn", new BuildingMap.Position(37.4647781, 126.6933881));
 
     static final class Place {
         final BuildingEntity building;
