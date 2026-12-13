@@ -309,6 +309,7 @@ public class DetectionService extends Service {
         if (rawSession != null) writeDetectSessionJson("recording", null);
 
         stopping = false;
+        AppState.detectForegroundStarted = foregroundStarted;
         AppState.detecting = true;
         AppState.detectStopping = false;
         AppState.detectBuildingId = building.id;
@@ -475,6 +476,7 @@ public class DetectionService extends Service {
         main.removeCallbacks(ticker);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         AppState.detecting = false;
+        AppState.detectForegroundStarted = false;
         AppState.detectStopping = false;
         AppState.detectSessionId = null;
         stopping = false;

@@ -80,17 +80,14 @@ final class MapCard {
             line(e.getKey() + "\n" + counts(e.getValue()), false);
         }
         line("최근 탑승", true);
-        int shown = 0;
         for (RideCandidateEntity c : p.rides) {
-            if ("rejected".equals(c.status)) continue;
             boolean pending = "pending".equals(c.status);
             String summary = time.format(new Date(c.detectedWallMs)) + " · "
                     + kind(pending ? c.predictedKind : c.confirmedKind) + " " + RideNotifier.formatFloorMove(c);
             if (pending) button("확인 필요 · " + summary, () -> confirm(c.id));
             else line(summary, false);
-            if (++shown == 3) break;
         }
-        if (shown == 0) line("최근 탑승 기록이 없습니다.", false);
+        if (p.rides.isEmpty()) line("최근 탑승 기록이 없습니다.", false);
     }
 
     private void highlight(MapState.Place place, RideCandidateEntity ride) {

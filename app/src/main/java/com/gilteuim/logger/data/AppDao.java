@@ -75,6 +75,9 @@ public interface AppDao {
     int countPendingForBuilding(long b);
     @Query("SELECT * FROM ride_candidate WHERE buildingId=:b ORDER BY detectedWallMs DESC LIMIT 50")
     List<RideCandidateEntity> recentCandidatesForBuilding(long b);
+    @Query("SELECT * FROM ride_candidate WHERE buildingId=:b AND status IN ('pending','confirmed') "
+            + "ORDER BY detectedWallMs DESC, id DESC LIMIT 3")
+    List<RideCandidateEntity> recentMapRides(long b);
     @Query("UPDATE ride_candidate SET matchedFacilityId=:targetId WHERE matchedFacilityId=:sourceId")
     void reassignCandidateFacility(long sourceId, long targetId);
 }

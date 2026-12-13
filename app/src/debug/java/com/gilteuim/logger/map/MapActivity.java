@@ -41,6 +41,7 @@ import com.gilteuim.logger.map.BuildingMap.Position;
 import com.gilteuim.logger.map.MapState.Place;
 import com.gilteuim.logger.map.MapState.Status;
 import com.gilteuim.logger.ui.BaseActivity;
+import com.gilteuim.logger.ui.ChecklistHomeActivity;
 import com.gilteuim.logger.ui.FacilitiesActivity;
 import com.gilteuim.logger.ui.HomeActivity;
 import com.gilteuim.logger.ui.RideConfirmActivity;
@@ -83,14 +84,16 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
     private Position draft;
     private float originalRadius;
     private boolean radiusEdited;
-    private boolean visible, registered, focusSelection, reset, saving, stopping;
+    private boolean visible, registered, focusSelection, reset, saving, stopping, foreground;
     private int generation, syncGeneration;
     private CancellationTokenSource location;
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (!visible) return;
             long current = AppState.detecting ? AppState.detectBuildingId : -1;
-            if (active != current || stopping != AppState.detectStopping) {
+            if (active != current || stopping != AppState.detectStopping
+                    || foreground != AppState.detectForegroundStarted) {
+                foreground = AppState.detectForegroundStarted;
                 active = current;
                 stopping = AppState.detectStopping;
                 render();
@@ -181,10 +184,11 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         locate.setOnClickListener(v -> locate());
         status.setOnClickListener(v -> permissions());
         findViewById(R.id.map_menu).setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("길트임").setItems(new String[]{"시설 기록 · 미확정 탑승", "권한 설정", "기존 홈 · 수집 및 설정"},
+                .setTitle("길트임").setItems(new String[]{"시설 기록 · 미확정 탑승", "권한 설정", "수집 체크리스트", "기존 홈 · 수집 및 설정"},
                         (dialog, which) -> startActivity(new Intent(this, switch (which) {
                             case 0 -> FacilitiesActivity.class;
                             case 1 -> PermissionActivity.class;
+                            case 2 -> ChecklistHomeActivity.class;
                             default -> HomeActivity.class;
                         }))).show());
         query.addTextChangedListener(new TextWatcher() {
@@ -341,12 +345,11 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         Place detail = snapshot.find(selected);
         List<Pin> pins = new ArrayList<>();
         List<Place> matches = new ArrayList<>();
-        boolean reduced = active > 0 && !DeviceInfo.hasLocationPermission(this);
-        boolean enabled = active > 0 && !reduced;
+        boolean waiting = false;
         boolean monitoring = registered && DeviceInfo.locationEnabled(this);
         for (Place p : snapshot.places()) {
             Status state = p.status(active, monitoring);
-            if (state == Status.WAITING) enabled = true;
+            if (p.building.geofenceEnabled && p.located() && monitoring) waiting = true;
             if (p != detail && !p.matches(query.getText().toString(), filter, state)) continue;
             matches.add(p);
             BuildingEntity b = p.building;
@@ -360,8 +363,12 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
                         color, b.name, "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators));
             }
         }
-        status.setText(reduced ? "센서만 감지 중 · 백그라운드 꺼짐"
-                : enabled ? "● 백그라운드 감지 켜짐" : "○ 백그라운드 감지 꺼짐");
+        status.setText(switch (MapState.banner(active > 0, foreground, waiting)) {
+            case VISIBLE_ONLY -> "화면에서 감지 중 · 백그라운드 꺼짐";
+            case VISIBLE_AND_WATCHING -> "화면에서 감지 중 · 자동 감시 대기";
+            case ON -> "● 백그라운드 감지 켜짐";
+            case OFF -> "○ 백그라운드 감지 꺼짐";
+        });
         map.render(pins, selected);
         if (detail != null) {
             card.detail(detail, detail.status(active, monitoring), snapshot.candidate());

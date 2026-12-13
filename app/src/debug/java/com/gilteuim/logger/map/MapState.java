@@ -14,6 +14,13 @@ import java.util.Map;
 final class MapState {
     enum Status { ACTIVE, WAITING, OFF }
 
+    enum Banner { ON, OFF, VISIBLE_ONLY, VISIBLE_AND_WATCHING }
+
+    static Banner banner(boolean detecting, boolean foregroundStarted, boolean registered) {
+        if (detecting && !foregroundStarted) return registered ? Banner.VISIBLE_AND_WATCHING : Banner.VISIBLE_ONLY;
+        return detecting || registered ? Banner.ON : Banner.OFF;
+    }
+
     static final class Counts {
         int elevators;
         int escalators;

@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application>
         <!-- Keep the collector reachable by explicit intent, with only the map in the launcher. -->
-        <activity android:name=".ui.HomeActivity" android:exported="false"
+        <activity android:name=".ui.ChecklistHomeActivity" android:exported="false"
             android:launchMode="singleTop" tools:node="replace" />
         <activity android:name=".map.MapActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>

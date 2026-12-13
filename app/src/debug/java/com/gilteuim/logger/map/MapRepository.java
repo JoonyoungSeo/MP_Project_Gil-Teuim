@@ -36,7 +36,7 @@ final class MapRepository {
         List<MapState.Place> places = new ArrayList<>();
         for (BuildingEntity b : dao.buildings()) {
             places.add(new MapState.Place(b, dao.facilitiesForBuilding(b.id),
-                    b.id == selected ? dao.recentCandidatesForBuilding(b.id) : new ArrayList<>()));
+                    b.id == selected ? dao.recentMapRides(b.id) : new ArrayList<>()));
         }
         List<String> floors = new ArrayList<>();
         if (selected > 0) {

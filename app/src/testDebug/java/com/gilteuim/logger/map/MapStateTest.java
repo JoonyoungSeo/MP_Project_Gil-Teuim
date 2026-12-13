@@ -29,6 +29,14 @@ public class MapStateTest {
         assertEquals(OFF, place.status(4, true));
     }
 
+    @Test public void bannerReflectsRunningServiceIndependentlyOfSubsequentPermissionChanges() {
+        assertEquals(MapState.Banner.VISIBLE_ONLY, MapState.banner(true, false, false));
+        assertEquals(MapState.Banner.VISIBLE_AND_WATCHING, MapState.banner(true, false, true));
+        assertEquals(MapState.Banner.ON, MapState.banner(true, true, false));
+        assertEquals(MapState.Banner.ON, MapState.banner(false, false, true));
+        assertEquals(MapState.Banner.OFF, MapState.banner(false, false, false));
+    }
+
     @Test public void waitingRequiresRegistrationAndValidCoordinates() {
         assertEquals(WAITING, place.status(-1, true));
         assertEquals(OFF, place.status(-1, false));
