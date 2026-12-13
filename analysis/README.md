@@ -10,6 +10,10 @@
 2. **명령 1줄**: `.venv/bin/python -m analysis.intake --raw ~/GilTeuim_data/raw --out ~/GilTeuim_data/runs/$(date +%Y-%m-%d)` 실행 (`validate_session.py` 검증·경인선 4개 역 목표 대비 수단×휴대방식 진행률·이상치 경고·기압/가속도 그래프·`train` 전용 탐색 특징 분포 생성, 건물 B `ganseok_stn`은 자동 잠금 유지; 실제 시설이 없는 항목은 `--no-facility <역>:<수단>`으로 목표 제외 가능).
 3. **리포트 열기**: `~/GilTeuim_data/runs/<날짜>/intake_report.md`를 열어 `PASS` 여부와 경고 항목을 확인합니다.
 
+‘목표 충족’은 목표가 있는 각 수단에서 횟수와 휴대 방식 균형을 모두 충족한 경우에 표시합니다. 일반 활동은 시간으로 계산하며, 어느 한 휴대 방식도 50%를 넘으면 안 됩니다. 시설이 없을 때는 `--no-facility 동암역:계단`처럼 역과 수단을 모두 지정하세요.
+
+부평역은 엘리베이터 승강장 2곳 이상에서 각각 2회 이상 출발 로비와 ‘로비 도착’ 버튼 기록이 함께 있어야 합니다. 같은 세션의 직전 탑승 종료부터 이번 탑승 시작까지(첫 탑승은 세션 시작부터) `scans.csv`에 남은 `lobby_mark` 요청을 탑승당 한 번만 셉니다. 스캔이 거절돼도 버튼 기록은 인정하며, Wi-Fi 관측의 유효성은 분석에서 별도로 판정합니다.
+
 ## 1. 환경 설정 (Python 3.12 권장)
 
 ```bash
@@ -25,6 +29,7 @@ pip install -r requirements.txt
 python -m analysis.run --data /path/to/sessions --out /tmp/gilteuim_run
 ```
 - `ganseok_stn` (`test_external`) 세션은 자동으로 제외되며, 동결된 모델과 문턱의 SHA-256 해시가 `<out>/freeze_manifest.json`에 저장됩니다.
+- 부평역 내부 시험 세션이 없고 학습 세션이 2개 이상이면 한 세션씩 빼고 로비 재식별을 평가합니다(LOSO). 평가 세션을 제외한 학습 자료로 전처리 통계와 탐지기를 다시 학습하고, 검증 자료로만 문턱을 조정합니다. 평가할 수 없는 세션도 실제 탑승 수와 도착층·출발 로비 기록률에 포함합니다.
 - 산출물:
   - `report.md`, `figures/*.png`, `results.json`
   - `freeze_manifest.json`

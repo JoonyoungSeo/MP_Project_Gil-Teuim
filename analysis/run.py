@@ -59,6 +59,41 @@ def _gt_by_session(sessions: Sequence[SessionData]) -> Dict[str, List[EventRecor
     return {s.session_id: list(s.events) for s in sessions}
 
 
+def _predict_loso_events(
+    sessions: Sequence[SessionData],
+    train_windows: Sequence[WindowRecord],
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    val_windows: Sequence[WindowRecord],
+    X_val: np.ndarray,
+    y_val: np.ndarray,
+    val_gt: Dict[str, List[EventRecord]],
+    cfg: FeatureConfig,
+    feature_names: List[str],
+    classifier_type: str,
+    seed: int,
+) -> Dict[str, List[PredictedEvent]]:
+    """Reuse only per-window raw features. Fit imputation, scaling and detection anew per fold."""
+    predictions: Dict[str, List[PredictedEvent]] = {}
+    window_sids = np.asarray([w.session_id for w in train_windows])
+    for session in sessions:
+        held = window_sids == session.session_id
+        if not held.any() or np.unique(y_train[~held]).size < 2:
+            # Absent key means unavailable. A fitted detector with no detections returns [].
+            continue
+        model = fit_and_tune_classifier(
+            X_train[~held], y_train[~held], X_val, y_val, cfg=cfg, feature_names=feature_names,
+            classifier_type=classifier_type, random_state=seed, hard_negatives_included=True,
+        )
+        decoding = (
+            tune_decoding_params_on_val(val_windows, model.predict_proba(X_val), val_gt)
+            if val_windows else DecodingParams()
+        )
+        windows = [train_windows[i] for i in np.flatnonzero(held)]
+        predictions.update(decode_all_sessions(windows, model.predict_proba(X_train[held]), decoding))
+    return predictions
+
+
 def _evaluate_split_for_model(
     model: TrainedClassifier,
     decoding: DecodingParams,
@@ -154,6 +189,11 @@ def run_pipeline(
     y_train = labels_to_array(win_by_role["train"])
     y_val = labels_to_array(win_by_role["val"])
     val_gt = _gt_by_session(by_role["val"])
+    reid_train_bldg = [s for s in by_role["train"] if s.building_key == LOBBY_REID_BUILDING_ID]
+    use_loso = len(reid_train_bldg) >= 2 and not any(
+        s.building_key == LOBBY_REID_BUILDING_ID for s in by_role["test_internal"]
+    )
+    loso_preds: Dict[str, List[PredictedEvent]] = {}
 
     for cfg in configs:
         X_tr, fnames = extract_feature_matrix(prep_by_sid, win_by_role["train"], cfg)
@@ -176,6 +216,11 @@ def run_pipeline(
         else:
             dec = DecodingParams()
         decoding_by_model[cfg.name] = dec
+        if use_loso and cfg.name == "full":
+            loso_preds = _predict_loso_events(
+                reid_train_bldg, win_by_role["train"], X_tr, y_train,
+                win_by_role["val"], X_va, y_val, val_gt, cfg, fnames, classifier_type, seed,
+            )
 
     # Secondary Analysis (a) model fit BEFORE freezing so the no-hard-negatives detector & decoder are
     # included in freeze_hash before building B can ever be unlocked!
@@ -373,9 +418,7 @@ def run_pipeline(
     # Secondary Analysis (b): Floor & Entrance (Lobby) Re-Identification on configured target building
     # (`bupyeong_stn` per Preregistration Amendment 2). Uses `test_internal` when present; otherwise
     # falls back to session-level LOSO across `train` sessions of the target building (disclosed).
-    reid_test_bldg = [s for s in by_role["test_internal"] if s.building_key == LOBBY_REID_BUILDING_ID]
-    reid_train_bldg = [s for s in by_role["train"] if s.building_key == LOBBY_REID_BUILDING_ID]
-    if reid_test_bldg or len(reid_train_bldg) < 2:
+    if not use_loso:
         reid_eval_role = "test_internal"
         reid_preds = preds_by_split_model.get(reid_eval_role, {}).get("full", {})
         lobby_reid = evaluate_lobby_reid_suite(
@@ -387,25 +430,19 @@ def run_pipeline(
             primary_max_age_s=wifi_max_age_s,
         )
         lobby_reid["eval_split"] = reid_eval_role
-        lobby_reid["detector_in_sample"] = False
     else:
-        reid_eval_role = "train_loso"
-        _, _, loso_preds = _evaluate_split_for_model(
-            trained_models["full"],
-            decoding_by_model["full"],
-            reid_train_bldg,
-            prep_by_sid,
-            [w for w in win_by_role["train"] if w.building_key == LOBBY_REID_BUILDING_ID],
-        )
+        unavailable = [s.session_id for s in reid_train_bldg if s.session_id not in loso_preds]
         lobby_reid = evaluate_lobby_reid_loso_suite(
             sessions=reid_train_bldg,
             prep_by_session=prep_by_sid,
             preds_by_session=loso_preds,
+            unavailable_detector_sessions=unavailable,
             target_building=LOBBY_REID_BUILDING_ID,
             primary_max_age_s=wifi_max_age_s,
         )
-        lobby_reid["eval_split"] = reid_eval_role
-        lobby_reid["detector_in_sample"] = True
+        lobby_reid["eval_split"] = "train_loso"
+        lobby_reid["unavailable_detector_sessions"] = unavailable
+    lobby_reid["detector_in_sample"] = False
 
     # Export final model + Java reference vectors (from val/train windows, never touching B!)
     sample_windows = win_by_role["val"] if win_by_role["val"] else win_by_role["train"]

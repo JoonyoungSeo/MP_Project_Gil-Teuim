@@ -40,7 +40,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .buildings import (
+    ACTIVE_BUILDING_IDS,
     ACTIVE_ROUTE_BUILDINGS,
+    BUILDING_ALIASES,
     CARRY_MODES,
     EXTERNAL_TEST_BUILDINGS,
     LOBBY_REID_BUILDING_ID,
@@ -461,6 +463,8 @@ _KOREAN_KIND_ALIASES: Dict[str, str] = {
 
 def _normalize_facility_kind(raw_kind: str) -> str:
     s = (raw_kind or "").strip()
+    if not s:
+        return ""  # Unlike unlabelled event windows, blank exclusions never mean ordinary.
     if s in _KOREAN_KIND_ALIASES:
         return _KOREAN_KIND_ALIASES[s]
     return normalize_raw_kind(s)
@@ -500,9 +504,59 @@ def _parse_no_facility_cli(entries: Optional[Sequence[str]]) -> Dict[str, List[s
     for entry in entries or ():
         if ":" not in entry:
             raise ValueError(f"--no-facility must be formatted as '<building>:<kind>' (got {entry!r})")
-        b_raw, k_raw = entry.split(":", 1)
-        out[b_raw.strip()].append(k_raw.strip())
+        b_raw, k_raw = (part.strip() for part in entry.split(":", 1))
+        # Do not apply the free-text substring matching used for custom session names.
+        station = BUILDING_ALIASES.get(b_raw.lower().replace(" ", "_").replace("-", "_"))
+        if station not in ACTIVE_BUILDING_IDS:
+            raise ValueError(f"--no-facility unknown station {b_raw!r}, expected one of {', '.join(ACTIVE_BUILDING_IDS)}")
+        kind = _normalize_facility_kind(k_raw)
+        if kind not in ROUTE_ALL_KINDS:
+            raise ValueError(f"--no-facility unknown kind {k_raw!r}, expected one of {', '.join(ROUTE_ALL_KINDS)}")
+        out[station].append(kind)
     return dict(out)
+
+
+def _lobby_progress(sessions: Sequence[SessionData]) -> Dict[str, Any]:
+    """Match button requests (including denied scans) to the next ride within the same session."""
+    counts: Counter[str] = Counter()
+    marked: Counter[str] = Counter()
+    total = missing_name = missing_mark = 0
+    for session in sessions:
+        marks = [s.t_request_ns for s in session.scans
+                 if s.source == "lobby_mark" and s.t_request_ns is not None]
+        # The loader returns active events in time order. Intervening rides, including
+        # escalators, consume prior marks. Waiting at the lobby does not.
+        previous_end = session.start_elapsed_ns
+        for ride in session.events:
+            if ride.target_class not in POSITIVE_CLASSES:
+                continue
+            if ride.kind == "elevator":
+                total += 1
+                has_mark = any(previous_end <= t <= ride.t_start_ns for t in marks)
+                if not has_mark:
+                    missing_mark += 1
+                if ride.from_lobby:
+                    counts[ride.from_lobby] += 1
+                    if has_mark:
+                        marked[ride.from_lobby] += 1
+                else:
+                    missing_name += 1
+            previous_end = max(previous_end, ride.t_end_ns)
+    qualified = sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in marked.values())
+    return {
+        "building_id": LOBBY_REID_BUILDING_ID,
+        "target_min_distinct_lobbies": LOBBY_REID_MIN_DISTINCT_LOBBIES,
+        "target_min_rides_per_lobby": LOBBY_REID_MIN_RIDES_PER_LOBBY,
+        "n_elevator_rides": total,
+        "n_distinct_lobbies": len(counts),
+        "n_lobbies_meeting_min_rides": sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in counts.values()),
+        "n_lobbies_meeting_marked_min": qualified,
+        "missing_from_lobby_count": missing_name,
+        "missing_lobby_mark_count": missing_mark,
+        "rides_by_lobby": dict(sorted(counts.items())),
+        "marked_rides_by_lobby": {name: marked[name] for name in sorted(counts)},
+        "ready": qualified >= LOBBY_REID_MIN_DISTINCT_LOBBIES,
+    }
 
 
 def _compute_route_progress(
@@ -592,12 +646,12 @@ def _compute_route_progress(
             max_share: Optional[float] = None
             dominant_carry: Optional[str] = None
             balanced: Optional[bool] = None
-            if actual >= 2 and not is_no_fac:
+            if actual > 0 and not is_no_fac:
                 top_c, top_n = max(carry_dict.items(), key=lambda kv: kv[1])
                 max_share = round(top_n / actual, 3)
                 dominant_carry = top_c
                 balanced = (top_n / actual) <= 0.5 + 1e-9
-            if not is_no_fac and target > 0 and actual < target:
+            if not is_no_fac and target > 0 and (actual < target or not balanced):
                 all_targets_met = False
             kinds_info[k] = {
                 "target": target,
@@ -625,12 +679,12 @@ def _compute_route_progress(
         ord_max_share: Optional[float] = None
         ord_dom: Optional[str] = None
         ord_bal: Optional[bool] = None
-        if ord_sec_total > 0.0 and len(ord_evs) >= 2 and not ord_no_fac:
+        if ord_sec_total > 0.0 and not ord_no_fac:
             top_c, top_s = max(ord_carry_sec.items(), key=lambda kv: kv[1])
             ord_max_share = round(top_s / ord_sec_total, 3)
             ord_dom = top_c
             ord_bal = (top_s / ord_sec_total) <= 0.5 + 1e-9
-        if not ord_no_fac and ord_target_min > 0 and ord_min_total < ord_target_min:
+        if not ord_no_fac and ord_target_min > 0 and (ord_sec_total < ord_target_min * 60 or not ord_bal):
             all_targets_met = False
         kinds_info["ordinary"] = {
             "target_min": ord_target_min,
@@ -657,25 +711,10 @@ def _compute_route_progress(
             "all_targets_met": all_targets_met,
         }
 
-    # Lobby re-ID readiness for LOBBY_REID_BUILDING_ID (bupyeong_stn)
-    reid_ev_rows = [
-        r for r in events_by_bldg.get(LOBBY_REID_BUILDING_ID, []) if r["kind"] == "elevator"
-    ]
-    lobby_counts = Counter(r["from_lobby"] for r in reid_ev_rows if r.get("from_lobby"))
-    missing_lobby = sum(1 for r in reid_ev_rows if not r.get("from_lobby"))
-    n_ge2 = sum(1 for cnt in lobby_counts.values() if cnt >= LOBBY_REID_MIN_RIDES_PER_LOBBY)
-    lobby_reid_progress = {
-        "building_id": LOBBY_REID_BUILDING_ID,
-        "target_min_distinct_lobbies": LOBBY_REID_MIN_DISTINCT_LOBBIES,
-        "target_min_rides_per_lobby": LOBBY_REID_MIN_RIDES_PER_LOBBY,
-        "n_elevator_rides": len(reid_ev_rows),
-        "n_distinct_lobbies": len(lobby_counts),
-        "n_lobbies_meeting_min_rides": n_ge2,
-        "missing_from_lobby_count": missing_lobby,
-        "rides_by_lobby": dict(sorted(lobby_counts.items())),
-        "ready": (len(lobby_counts) >= LOBBY_REID_MIN_DISTINCT_LOBBIES)
-        and (n_ge2 >= LOBBY_REID_MIN_DISTINCT_LOBBIES),
-    }
+    lobby_reid_progress = _lobby_progress(sessions_by_bldg[LOBBY_REID_BUILDING_ID])
+    reid_station = stations_out[LOBBY_REID_BUILDING_ID]
+    if not reid_station["kinds"]["elevator"]["no_facility"] and not lobby_reid_progress["ready"]:
+        reid_station["all_targets_met"] = False
 
     return {
         "route_id": "ROUTE_2026-12-13",
@@ -805,13 +844,18 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
 
     # Lobby re-ID readiness bullet
     lp = route_progress["lobby_reid_progress"]
-    lobby_detail = ", ".join(f"`{k}` {v}회" for k, v in lp["rides_by_lobby"].items()) or "없음"
+    lobby_detail = ", ".join(
+        f"`{k}` {lp['marked_rides_by_lobby'][k]}/{v}회" for k, v in lp["rides_by_lobby"].items()
+    ) or "없음"
+    marked = lp["n_elevator_rides"] - lp["missing_lobby_mark_count"]
     ready_str = "충족" if lp["ready"] else "미충족"
     lines.append(
         f"- **로비 재식별 준비도 (`{lp['building_id']}`)**: **{ready_str}** — "
         f"서로 다른 엘리베이터 승강장 {lp['n_distinct_lobbies']}곳 "
-        f"(2회 이상 충족 {lp['n_lobbies_meeting_min_rides']}/{lp['target_min_distinct_lobbies']}곳, "
-        f"승강장별 탑승: {lobby_detail}, 로비 미입력 {lp['missing_from_lobby_count']}건)"
+        f"(로비 도착 버튼 기록 {marked}/{lp['n_elevator_rides']}회, "
+        f"기록이 있는 탑승 {lp['target_min_rides_per_lobby']}회 이상인 승강장 "
+        f"{lp['n_lobbies_meeting_marked_min']}/{lp['target_min_distinct_lobbies']}곳, "
+        f"승강장별 기록/탑승 {lobby_detail}, 로비 미입력 {lp['missing_from_lobby_count']}건)"
     )
     lines.append("")
     return lines
@@ -1220,8 +1264,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = build_arg_parser().parse_args(argv)
-    unavail = _parse_no_facility_cli(args.no_facility)
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    try:
+        unavail = _parse_no_facility_cli(args.no_facility)
+    except ValueError as exc:
+        parser.error(str(exc))
     res = run_intake(raw_dir=args.raw, out_dir=args.out, unavailable_facilities=unavail)
     print(f"Intake report generated: {res['report_path']}")
     print(f"Sessions inspected: {res['n_sessions_inspected']} | Locked B: {res['external_b_locked_count']} | Exploratory train-only: {res['exploratory_train_only']}")

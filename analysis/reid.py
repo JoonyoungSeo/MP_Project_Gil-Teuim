@@ -571,6 +571,7 @@ def _evaluate_lobby_reid_loso(
     target_building: str,
     use_wifi: bool,
     wifi_max_age_s: float,
+    unavailable_detector_sessions: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Session-level Leave-One-Session-Out lobby re-ID evaluation when no test_internal split exists."""
     if len(bldg_sessions) < 2:
@@ -600,7 +601,7 @@ def _evaluate_lobby_reid_loso(
 
     for i, held_out in enumerate(bldg_sessions):
         others = [s for j, s in enumerate(bldg_sessions) if j != i]
-        model = fit_lobby_reid_model(
+        model = None if held_out.session_id in unavailable_detector_sessions else fit_lobby_reid_model(
             others, prep_by_session, target_building=target_building, wifi_max_age_s=wifi_max_age_s
         )
         fold_res = evaluate_lobby_reid(
@@ -613,14 +614,14 @@ def _evaluate_lobby_reid_loso(
             wifi_max_age_s=wifi_max_age_s,
         )
         agg_true += int(fold_res.get("n_true_rides", 0))
+        agg_arr_gt += int(fold_res["n_true_with_arrival_gt"])
+        agg_lob_gt += int(fold_res["n_true_with_lobby_gt"])
         if not fold_res.get("available"):
             continue
         n_eval_folds += 1
         reg_lobbies_max = max(reg_lobbies_max, int(fold_res.get("n_registered_lobbies", 0)))
         if fold_res.get("hpa_per_floor") is not None:
             hpa_vals.append(float(fold_res["hpa_per_floor"]))
-        agg_arr_gt += int(fold_res.get("n_true_with_arrival_gt", 0))
-        agg_lob_gt += int(fold_res.get("n_true_with_lobby_gt", 0))
         agg_missed += int(fold_res.get("n_missed_rides", 0))
         agg_abstained += int(fold_res.get("n_abstained", 0))
         agg_wifi_hits += int(fold_res.get("n_fresh_wifi_hits", 0))
@@ -631,15 +632,12 @@ def _evaluate_lobby_reid_loso(
             agg_arr_ok += int(round(float(fold_res["arrival_floor_accuracy"]) * int(fold_res["n_true_rides"])))
 
     if n_eval_folds == 0:
-        return {
-            "available": False,
-            "use_wifi": use_wifi,
-            "wifi_max_age_s": float(wifi_max_age_s),
-            "target_building": target_building,
-            "n_sessions_evaluated": len(bldg_sessions),
-            "n_true_rides": int(agg_true),
-            "unavailable_reason": f"No evaluable LOSO folds with registered {target_building} lobby templates.",
-        }
+        result = evaluate_lobby_reid(
+            None, bldg_sessions, prep_by_session, preds_by_session,
+            target_building=target_building, use_wifi=use_wifi, wifi_max_age_s=wifi_max_age_s,
+        )
+        result["unavailable_reason"] = f"No evaluable LOSO folds with a detector and {target_building} lobby templates."
+        return result
 
     arr_acc = (agg_arr_ok / agg_true) if agg_true > 0 else None
     lobby_prec = (agg_auto_ok / agg_auto_tot) if agg_auto_tot > 0 else None
@@ -679,15 +677,19 @@ def evaluate_lobby_reid_loso_suite(
     target_building: str = LOBBY_REID_BUILDING_ID,
     primary_max_age_s: float = DEFAULT_WIFI_MAX_AGE_S,
     sensitivity_windows_s: Sequence[float] = WIFI_SENSITIVITY_WINDOWS_S,
+    unavailable_detector_sessions: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Run session-level LOSO lobby re-ID (with/without Wi-Fi + sensitivity windows) on `target_building`."""
     bldg_sessions = [s for s in sessions if s.building_key == target_building]
-    with_wifi = _evaluate_lobby_reid_loso(
-        bldg_sessions, prep_by_session, preds_by_session, target_building, use_wifi=True, wifi_max_age_s=primary_max_age_s
-    )
-    without_wifi = _evaluate_lobby_reid_loso(
-        bldg_sessions, prep_by_session, preds_by_session, target_building, use_wifi=False, wifi_max_age_s=primary_max_age_s
-    )
+
+    def evaluate(use_wifi: bool, age_s: float) -> Dict[str, Any]:
+        return _evaluate_lobby_reid_loso(
+            bldg_sessions, prep_by_session, preds_by_session, target_building,
+            use_wifi, age_s, unavailable_detector_sessions,
+        )
+
+    with_wifi = evaluate(True, primary_max_age_s)
+    without_wifi = evaluate(False, primary_max_age_s)
     windows_ordered = sorted({float(w) for w in sensitivity_windows_s} | {float(primary_max_age_s)})
     sensitivity: Dict[str, Dict[str, Any]] = {}
     for w_s in windows_ordered:
@@ -695,9 +697,7 @@ def evaluate_lobby_reid_loso_suite(
         if abs(w_s - primary_max_age_s) < 1e-9:
             sensitivity[key] = with_wifi
         else:
-            sensitivity[key] = _evaluate_lobby_reid_loso(
-                bldg_sessions, prep_by_session, preds_by_session, target_building, use_wifi=True, wifi_max_age_s=w_s
-            )
+            sensitivity[key] = evaluate(True, w_s)
     return {
         "primary_wifi_max_age_s": float(primary_max_age_s),
         "with_wifi": with_wifi,

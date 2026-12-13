@@ -522,10 +522,20 @@ def generate_report(
         reid_bldg = (reid.get("with_wifi") or {}).get("target_building") or LOBBY_REID_BUILDING_ID
         reid_split = reid.get("eval_split", "test_internal")
         lines.append(f"## 7. 보조 분석 (b): 도면 없는 입구(로비) 재식별 — `{reid_bldg}` (`{reid_split}`, Wi-Fi 포함 vs 제외)")
-        if reid.get("detector_in_sample"):
+        if reid_split == "train_loso":
             lines.append(
-                "- 평가 방식: `test_internal` 세션이 없어 로비 템플릿은 세션 단위 Leave-One-Session-Out(LOSO)로 "
-                "분리 평가하였으며, 탐지기 예측 이벤트는 `train` 분할 내 출력(in-sample)을 사용했습니다."
+                "- 세션 단위 교차 평가(LOSO)에서 평가 세션을 전처리 통계 산출, 탐지기 학습, "
+                "로비 템플릿 생성에서 모두 제외했습니다. 문턱 조정에는 검증 세션만 사용합니다."
+            )
+            unavailable = reid.get("unavailable_detector_sessions", [])
+            if unavailable:
+                lines.append(f"- 평가 창 또는 학습 클래스 부족으로 탐지기 평가 불가 {len(unavailable)}개 세션 "
+                             f"({', '.join(unavailable)}). 실제 탑승과 주석은 전체 집계에 포함합니다.")
+            primary = reid["with_wifi"]
+            lines.append(
+                f"- 실제 탑승 {primary['n_true_rides']}건 중 도착층 기록 {primary['n_true_with_arrival_gt']}건 "
+                f"({_fmt_pct(primary['arrival_gt_completeness'])}), 출발 로비 기록 "
+                f"{primary['n_true_with_lobby_gt']}건 ({_fmt_pct(primary['lobby_gt_completeness'])})"
             )
         lines.append(
             f"- Wi-Fi 규칙: 승차 전 수신 완료(`t_recv <= t_board`) 스캔 중 `t_seen >= t_board - {win_lbl}` 관측만 사용 "

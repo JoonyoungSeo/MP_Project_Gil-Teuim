@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import analysis.run as pipeline
 from analysis.buildings import (
     ACTIVE_BUILDING_IDS,
     DEFAULT_SPLIT_ROLE_BY_BUILDING,
@@ -15,10 +16,12 @@ from analysis.buildings import (
     normalize_building_key,
 )
 from analysis.intake import main as intake_cli_main
-from analysis.intake import run_intake
+from analysis.intake import _compute_route_progress, _render_route_progress_markdown
 from analysis.loader import load_sessions
+from analysis.preprocess import preprocess_session
+from analysis.reid import evaluate_lobby_reid_loso_suite
 from analysis.run import run_pipeline
-from analysis.schema import ExternalTestLockError, assign_splits
+from analysis.schema import ExternalTestLockError, ScanRecord, assign_splits
 from analysis.synthetic import generate_synthetic_session
 
 
@@ -126,7 +129,7 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
         "hand_view",
         [
             {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 3, "from_floor": "1", "to_floor": "4", "from_lobby": "mall_north"},
-            {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "down", "delta_floors": 3, "from_floor": "4", "to_floor": "1", "from_lobby": "stn_east"},
+            {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 8.0, "direction": "down", "delta_floors": 3, "from_floor": "4", "to_floor": "1", "from_lobby": "stn_east"},
             {"kind": "ordinary", "duration_s": 60.0, "gap_before_s": 4.0},
         ],
         seed=901,
@@ -136,8 +139,8 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
     m1["building_name"] = "부평역 (역사 + 지하/지상 상가)"
     (bp1 / "session.json").write_text(json.dumps(m1, ensure_ascii=False), encoding="utf-8")
 
-    # Bupyeong session 2: pocket, 2 more elevators across same 2 lobbies (satisfies >=2 lobbies, >=2 rides each & <=50% carry!)
-    generate_synthetic_session(
+    # Synthetic requests start 6.8 s before boarding, within the 8 s gap between rides.
+    bp2 = generate_synthetic_session(
         raw_dir,
         "bp_s2",
         "bupyeong_stn",
@@ -146,12 +149,15 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
         "pocket",
         [
             {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 3, "from_floor": "1", "to_floor": "4", "from_lobby": "mall_north"},
-            {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 6.0, "direction": "down", "delta_floors": 3, "from_floor": "4", "to_floor": "1", "from_lobby": "stn_east"},
+            {"kind": "elevator", "duration_s": 14.0, "gap_before_s": 8.0, "direction": "down", "delta_floors": 3, "from_floor": "4", "to_floor": "1", "from_lobby": "stn_east"},
             {"kind": "escalator", "duration_s": 16.0, "gap_before_s": 6.0, "direction": "up", "delta_floors": 1, "from_floor": "1", "to_floor": "2"},
             {"kind": "escalator", "duration_s": 16.0, "gap_before_s": 6.0, "direction": "down", "delta_floors": 1, "from_floor": "2", "to_floor": "1"},
         ],
         seed=902,
     )
+    for folder in (bp1, bp2):
+        scans = folder / "scans.csv"
+        scans.write_text(scans.read_text().replace(",active,", ",lobby_mark,"))
 
     # Baegun (val default via building_name '백운역')
     bg = generate_synthetic_session(
@@ -228,6 +234,7 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
     assert lp["building_id"] == "bupyeong_stn"
     assert lp["n_distinct_lobbies"] == 2
     assert lp["n_lobbies_meeting_min_rides"] == 2
+    assert lp["marked_rides_by_lobby"] == {"mall_north": 2, "stn_east": 2}
     assert lp["ready"] is True
 
     rep_txt = (out_dir / "intake_report.md").read_text(encoding="utf-8")
@@ -238,7 +245,7 @@ def test_intake_route_progress_kind_by_carry_no_facility_and_custom_ganseok_lock
     assert "**로비 재식별 준비도 (`bupyeong_stn`)**: **충족**" in rep_txt
 
 
-def test_bupyeong_lobby_reid_loso_fallback_when_no_test_internal(tmp_path: Path) -> None:
+def test_bupyeong_lobby_reid_loso_fallback_when_no_test_internal(tmp_path: Path, monkeypatch) -> None:
     """When bupyeong_stn sessions are train-only (ROUTE default), run_pipeline runs LOSO lobby re-ID cleanly."""
     data_dir = tmp_path / "data"
     out_dir = tmp_path / "out"
@@ -254,11 +261,160 @@ def test_bupyeong_lobby_reid_loso_fallback_when_no_test_internal(tmp_path: Path)
     generate_synthetic_session(data_dir, "da_tr1", "dongam_stn", "2026-12-13T12:00:00+09:00", "", "hand_swing", bp_sched, seed=913)
     generate_synthetic_session(data_dir, "bg_va1", "baegun_stn", "2026-12-13T13:00:00+09:00", "", "bag", bp_sched, seed=914)
 
+    # Track real feature rows across fitting, validation tuning and held-out decoding.
+    extract = pipeline.extract_feature_matrix
+    fit = pipeline.fit_and_tune_classifier
+    tune = pipeline.tune_decoding_params_on_val
+    decode = pipeline.decode_all_sessions
+    rows = {}
+    fits = {}
+    predictions = {}
+    decoders = {}
+    decoded = set()
+
+    def track_features(prep, windows, cfg):
+        X, names = extract(prep, windows, cfg)
+        if cfg.name == "full":
+            for w, row in zip(windows, X):
+                rows[row.tobytes()] = w.session_id
+        return X, names
+
+    def sessions(X):
+        return {rows[row.tobytes()] for row in X}
+
+    def track_fit(X, y, X_val, y_val, **kwargs):
+        model = fit(X, y, X_val, y_val, **kwargs)
+        if model.config.name == "full" and model.hard_negatives_included:
+            assert sessions(X_val) == {"bg_va1"}
+            fits[id(model)] = sessions(X)
+            predict = model.predict_proba
+
+            def track_predict(data):
+                probs = predict(data)
+                predictions[id(probs)] = (id(model), sessions(data))
+                return probs
+
+            model.predict_proba = track_predict
+        return model
+
+    def track_tune(windows, probs, gt):
+        params = tune(windows, probs, gt)
+        if id(probs) in predictions:
+            model_id, predicted = predictions.pop(id(probs))
+            assert predicted == set(gt) == {"bg_va1"}
+            decoders[id(params)] = model_id
+        return params
+
+    def track_decode(windows, probs, params):
+        held = {w.session_id for w in windows}
+        if held & {"bp_tr1", "bp_tr2"}:
+            assert len(held) == 1
+            model_id, predicted = predictions.pop(id(probs))
+            assert predicted == held
+            assert fits[model_id] == {"bp_tr1", "bp_tr2", "da_tr1"} - held
+            assert decoders[id(params)] == model_id
+            decoded.update(held)
+        return decode(windows, probs, params)
+
+    monkeypatch.setattr(pipeline, "extract_feature_matrix", track_features)
+    monkeypatch.setattr(pipeline, "fit_and_tune_classifier", track_fit)
+    monkeypatch.setattr(pipeline, "tune_decoding_params_on_val", track_tune)
+    monkeypatch.setattr(pipeline, "decode_all_sessions", track_decode)
     res = run_pipeline(data_dir, out_dir, n_bootstrap=30, seed=42)
+    assert decoded == {"bp_tr1", "bp_tr2"}
     reid = res["lobby_reid"]
     assert reid["eval_split"] == "train_loso"
-    assert reid["detector_in_sample"] is True
+    assert reid["detector_in_sample"] is False
+    assert "LOSO" in (out_dir / "report.md").read_text()
     assert reid["with_wifi"]["target_building"] == "bupyeong_stn"
     assert reid["with_wifi"]["available"] is True
     assert reid["with_wifi"]["n_sessions_evaluated"] == 2
     assert reid["with_wifi"]["n_true_rides"] >= 4
+
+
+@pytest.mark.parametrize("first_floor", ["1", ""])
+def test_loso_counts_annotations_even_without_templates(tmp_path: Path, first_floor: str) -> None:
+    for i in range(2):
+        generate_synthetic_session(
+            tmp_path, f"bp_{i}", "bupyeong_stn", f"2026-12-13T1{i}:00:00+09:00", "", "pocket",
+            [{"kind": "elevator", "duration_s": 12, "from_floor": first_floor if i == 0 else "2",
+              "to_floor": "3", "from_lobby": "west" if i == 0 else ""}], seed=96 + i,
+        )
+    sessions = load_sessions(tmp_path)
+    prep = {s.session_id: preprocess_session(s) for s in sessions}
+    result = evaluate_lobby_reid_loso_suite(sessions, prep, {})
+    for r in [result["with_wifi"], result["without_wifi"], *result["sensitivity_by_window_s"].values()]:
+        assert r["available"] is bool(first_floor)
+        assert r["n_true_rides"] == r["n_true_with_arrival_gt"] == 2
+        assert r["n_true_with_lobby_gt"] == 1
+        assert r["arrival_gt_completeness"] == 1
+        assert r["lobby_gt_completeness"] == 0.5
+        assert r["lobby_auto_precision"] is None
+
+
+def test_lobby_readiness_needs_marks_for_each_lobby(tmp_path: Path) -> None:
+    generate_synthetic_session(
+        tmp_path, "bp", "bupyeong_stn", "2026-12-13T10:00:00+09:00", "", "hand_view",
+        [{"kind": "elevator", "duration_s": 12, "from_lobby": lobby} for lobby in ("A", "A", "B", "B")],
+    )
+    session, = load_sessions(tmp_path)
+    events = [{"building": session.building_key, "kind": e.kind, "from_lobby": e.from_lobby,
+               "session_id": session.session_id, "event_id": e.event_id} for e in session.events]
+
+    def progress():
+        return _compute_route_progress([session], events, [])["lobby_reid_progress"]
+
+    assert not progress()["ready"]  # active/passive scans alone do not document a button press
+    for i, ride in enumerate(session.events[:3]):
+        session.scans.append(ScanRecord(100 + i, ride.t_start_ns - 1, None, "lobby_mark", False, "bucket_denied"))
+    # Neither a duplicate, a mid-ride mark, nor a post-boarding mark covers the last ride.
+    for i, t in enumerate([session.events[0].t_start_ns - 2, session.events[-2].t_end_ns - 1,
+                           session.events[-1].t_start_ns + 1]):
+        session.scans.append(ScanRecord(110 + i, t, None, "lobby_mark", False, "timeout"))
+    assert progress()["marked_rides_by_lobby"] == {"A": 2, "B": 1}
+    assert progress()["missing_lobby_mark_count"] == 1
+    assert not progress()["ready"]
+    session.scans.append(ScanRecord(120, session.events[-1].t_start_ns - 1, None, "lobby_mark", False, "timeout"))
+    assert progress()["ready"]
+    lines = _render_route_progress_markdown(_compute_route_progress([session], events, []))
+    assert any("로비 도착" in line and "4/4" in line for line in lines)
+
+
+@pytest.mark.parametrize("imbalanced", ["elevator", "ordinary", "single", "none"])
+def test_station_completion_requires_carry_balance(imbalanced: str) -> None:
+    events = []
+    for kind, count in (("elevator", 4), ("escalator", 4), ("wait", 2), ("ordinary", 2)):
+        if kind == "ordinary" and imbalanced == "single":
+            count = 1
+        for i in range(count):
+            carry = "pocket" if i % 2 == 0 or kind == imbalanced else "bag"
+            events.append({"building": "baegun_stn", "kind": kind, "carry": carry, "duration_s": 300 / count})
+    rp = _compute_route_progress([], events, [])
+    station = rp["stations"]["baegun_stn"]
+    assert station["all_targets_met"] is (imbalanced == "none")
+    row = next(line for line in _render_route_progress_markdown(rp) if line.startswith("| `baegun_stn` ("))
+    assert ("목표 충족" in row) is (imbalanced == "none")
+
+
+@pytest.mark.parametrize("entry", ["baegun_stn:", "백운역:  ", ":stairs", "baegun_stn_typo:stairs",
+                                   "unknown:stairs", "dongam_stn:staris", "dev_home:stairs", "baegun_stn"])
+def test_no_facility_rejects_invalid_fields(tmp_path: Path, capsys, entry: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        intake_cli_main(["--raw", str(tmp_path), "--out", str(tmp_path / "out"), "--no-facility", entry])
+    assert exc.value.code == 2
+    assert "--no-facility" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_loso_no_validation_and_single_class_fold(tmp_path: Path) -> None:
+    """Do not fall back to the global detector when holding out the only positive session."""
+    for i, kind in enumerate(("elevator", "ordinary")):
+        generate_synthetic_session(
+            tmp_path / "data", kind, "bupyeong_stn", f"2026-12-13T1{i}:00:00+09:00", "", "pocket",
+            [{"kind": kind, "duration_s": 12, "from_lobby": "west", "to_floor": "2"}], seed=101 + i,
+        )
+    res = run_pipeline(tmp_path / "data", tmp_path / "out", n_bootstrap=10)
+    reid = res["lobby_reid"]
+    assert reid["unavailable_detector_sessions"] == ["elevator"]
+    assert reid["with_wifi"]["n_true_with_lobby_gt"] == 1
+    assert "탐지기 평가 불가 1개 세션 (elevator)" in (tmp_path / "out" / "report.md").read_text()
