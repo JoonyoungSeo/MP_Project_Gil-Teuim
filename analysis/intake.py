@@ -55,7 +55,7 @@ from .buildings import (
 from .features import FeatureConfig, extract_feature_matrix
 from .loader import discover_sessions_with_diagnostics, load_session_ref
 from .preprocess import GRAVITY_STD, preprocess_session
-from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median
+from .reid import DEFAULT_HPA_PER_FLOOR, PRS_STABLE_NS, _slice_prs_median, canonical_floor_key
 from .schema import (
     POSITIVE_CLASSES,
     VALID_SPLIT_ROLES,
@@ -505,7 +505,7 @@ def _parse_no_facility_cli(entries: Optional[Sequence[str]]) -> Dict[str, List[s
         if ":" not in entry:
             raise ValueError(f"--no-facility must be formatted as '<building>:<kind>' (got {entry!r})")
         b_raw, k_raw = (part.strip() for part in entry.split(":", 1))
-        # Do not apply the free-text substring matching used for custom session names.
+        # CLI exclusions must name a route alias without an additional location qualifier.
         station = BUILDING_ALIASES.get(b_raw.lower().replace(" ", "_").replace("-", "_"))
         if station not in ACTIVE_BUILDING_IDS:
             raise ValueError(f"--no-facility unknown station {b_raw!r}, expected one of {', '.join(ACTIVE_BUILDING_IDS)}")
@@ -518,9 +518,13 @@ def _parse_no_facility_cli(entries: Optional[Sequence[str]]) -> Dict[str, List[s
 
 def _lobby_progress(sessions: Sequence[SessionData]) -> Dict[str, Any]:
     """Match button requests (including denied scans) to the next ride within the same session."""
-    counts: Counter[str] = Counter()
-    marked: Counter[str] = Counter()
-    total = missing_name = missing_mark = 0
+    counts: Counter[Tuple[str, str]] = Counter()
+    marked: Counter[Tuple[str, str]] = Counter()
+    floor_labels: Dict[str, str] = {}
+    # Preserve the existing name-only totals for consumers of intake_summary.json.
+    by_name: Counter[str] = Counter()
+    marked_by_name: Counter[str] = Counter()
+    total = missing_name = missing_floor = missing_mark = 0
     for session in sessions:
         marks = [s.t_request_ns for s in session.scans
                  if s.source == "lobby_mark" and s.t_request_ns is not None]
@@ -535,12 +539,21 @@ def _lobby_progress(sessions: Sequence[SessionData]) -> Dict[str, Any]:
                 has_mark = any(previous_end <= t <= ride.t_start_ns for t in marks)
                 if not has_mark:
                     missing_mark += 1
+                floor_key = canonical_floor_key(ride.from_floor)
+                if floor_key is None:
+                    missing_floor += 1
                 if ride.from_lobby:
-                    counts[ride.from_lobby] += 1
+                    by_name[ride.from_lobby] += 1
                     if has_mark:
-                        marked[ride.from_lobby] += 1
+                        marked_by_name[ride.from_lobby] += 1
                 else:
                     missing_name += 1
+                if floor_key is not None and ride.from_lobby:
+                    floor_labels.setdefault(floor_key, ride.from_floor)
+                    key = (floor_key, ride.from_lobby)
+                    counts[key] += 1
+                    if has_mark:
+                        marked[key] += 1
             previous_end = max(previous_end, ride.t_end_ns)
     qualified = sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in marked.values())
     return {
@@ -552,9 +565,17 @@ def _lobby_progress(sessions: Sequence[SessionData]) -> Dict[str, Any]:
         "n_lobbies_meeting_min_rides": sum(n >= LOBBY_REID_MIN_RIDES_PER_LOBBY for n in counts.values()),
         "n_lobbies_meeting_marked_min": qualified,
         "missing_from_lobby_count": missing_name,
+        "missing_from_floor_count": missing_floor,
         "missing_lobby_mark_count": missing_mark,
-        "rides_by_lobby": dict(sorted(counts.items())),
-        "marked_rides_by_lobby": {name: marked[name] for name in sorted(counts)},
+        "rides_by_lobby": dict(sorted(by_name.items())),
+        "marked_rides_by_lobby": {name: marked_by_name[name] for name in sorted(by_name)},
+        "by_floor_and_lobby": [
+            {
+                "floor_key": floor, "floor": floor_labels[floor], "lobby": name,
+                "rides": count, "marked_rides": marked[(floor, name)],
+            }
+            for (floor, name), count in sorted(counts.items())
+        ],
         "ready": qualified >= LOBBY_REID_MIN_DISTINCT_LOBBIES,
     }
 
@@ -866,7 +887,8 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
     # Lobby re-ID readiness bullet
     lp = route_progress["lobby_reid_progress"]
     lobby_detail = ", ".join(
-        f"`{k}` {lp['marked_rides_by_lobby'][k]}/{v}회" for k, v in lp["rides_by_lobby"].items()
+        f"`{r['floor']} / {r['lobby']}` {r['marked_rides']}/{r['rides']}회"
+        for r in lp["by_floor_and_lobby"]
     ) or "없음"
     marked = lp["n_elevator_rides"] - lp["missing_lobby_mark_count"]
     ready_str = "충족" if lp["ready"] else "미충족"
@@ -876,7 +898,8 @@ def _render_route_progress_markdown(route_progress: Dict[str, Any]) -> List[str]
         f"(로비 도착 버튼 기록 {marked}/{lp['n_elevator_rides']}회, "
         f"기록이 있는 탑승 {lp['target_min_rides_per_lobby']}회 이상인 승강장 "
         f"{lp['n_lobbies_meeting_marked_min']}/{lp['target_min_distinct_lobbies']}곳, "
-        f"승강장별 기록/탑승 {lobby_detail}, 로비 미입력 {lp['missing_from_lobby_count']}건)"
+        f"출발층·로비별 기록/탑승 {lobby_detail}, 출발층 미입력 {lp['missing_from_floor_count']}건, "
+        f"로비 미입력 {lp['missing_from_lobby_count']}건)"
     )
     lines.append("")
     return lines

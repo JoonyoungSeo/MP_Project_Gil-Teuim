@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 
 CARRY_MODES: Tuple[str, ...] = ("hand_view", "hand_swing", "pocket", "bag")
@@ -35,7 +35,6 @@ class BuildingSpec:
     is_external_test: bool = False
     is_lobby_reid_target: bool = False
     aliases: Tuple[str, ...] = ()
-    substring_aliases: Tuple[str, ...] = ()
     targets: Dict[str, int] = field(default_factory=dict)
     target_notes: Dict[str, str] = field(default_factory=dict)
     role_note: str = ""
@@ -58,15 +57,14 @@ ACTIVE_ROUTE_BUILDINGS: Tuple[BuildingSpec, ...] = (
             "부평역",
             "부평",
             "부평역사",
+            "부평_상가",
+            "부평_지하상가",
+            "부평_지상상가",
             "부평역_상가",
+            "부평역_지하상가",
+            "부평역_지상상가",
             "부평역_(역사_+_지하/지상_상가)",
             "부평역(역사+지하/지상상가)",
-        ),
-        substring_aliases=(
-            "bupyeong",
-            "부평역",
-            "부평지하상가",
-            "부평상가",
         ),
         targets={
             "elevator": 10,
@@ -93,10 +91,6 @@ ACTIVE_ROUTE_BUILDINGS: Tuple[BuildingSpec, ...] = (
             "동암역",
             "동암",
         ),
-        substring_aliases=(
-            "dongam",
-            "동암역",
-        ),
         targets={
             "elevator": 6,
             "escalator": 8,
@@ -120,10 +114,6 @@ ACTIVE_ROUTE_BUILDINGS: Tuple[BuildingSpec, ...] = (
             "baegun_station",
             "백운역",
             "백운",
-        ),
-        substring_aliases=(
-            "baegun",
-            "백운역",
         ),
         targets={
             "elevator": 4,
@@ -150,10 +140,6 @@ ACTIVE_ROUTE_BUILDINGS: Tuple[BuildingSpec, ...] = (
             "ganseok_station",
             "간석역",
             "간석",
-        ),
-        substring_aliases=(
-            "ganseok",
-            "간석역",
         ),
         targets={
             "elevator": 8,
@@ -213,14 +199,6 @@ LEGACY_SUBSTRING_ALIASES: Tuple[Tuple[str, str], ...] = (
     ("개발테스트(집)", "dev_home"),
 )
 
-# Short Korean 2-character station names matched only at start/token boundary (e.g. "부평 상가", "간석 1번출구")
-SHORT_KOREAN_TOKEN_ALIASES: Tuple[Tuple[str, str], ...] = (
-    ("부평", "bupyeong_stn"),
-    ("동암", "dongam_stn"),
-    ("백운", "baegun_stn"),
-    ("간석", "ganseok_stn"),
-)
-
 
 def _build_alias_table() -> Dict[str, str]:
     table: Dict[str, str] = dict(LEGACY_BUILDING_ALIASES)
@@ -235,19 +213,7 @@ def _build_alias_table() -> Dict[str, str]:
     return table
 
 
-def _build_substring_aliases() -> Tuple[Tuple[str, str], ...]:
-    pairs: List[Tuple[str, str]] = list(LEGACY_SUBSTRING_ALIASES)
-    for spec in ACTIVE_ROUTE_BUILDINGS:
-        pairs.append((spec.building_id, spec.building_id))
-        for sub in spec.substring_aliases:
-            pairs.append((sub.strip().lower(), spec.building_id))
-    # Match longest alias first so more specific tokens always win
-    unique = sorted(set(pairs), key=lambda x: (-len(x[0]), x[0]))
-    return tuple(unique)
-
-
 BUILDING_ALIASES: Dict[str, str] = _build_alias_table()
-SUBSTRING_ALIASES: Tuple[Tuple[str, str], ...] = _build_substring_aliases()
 
 
 def _match_building_token(raw: str) -> Optional[str]:
@@ -263,16 +229,23 @@ def _match_building_token(raw: str) -> Optional[str]:
     if compact in BUILDING_ALIASES:
         return BUILDING_ALIASES[compact]
 
-    for sub, canonical in SUBSTRING_ALIASES:
+    # Keep the previous conservative external lock even for names with field notes.
+    # Otherwise a custom Ganseok session could silently fall back to training.
+    if "ganseok" in compact or "간석역" in compact or "간석" in re.split(r"[\s_\-/(),·]+", text):
+        return "ganseok_stn"
+
+    # A district name inside a longer name (e.g. Bupyeong Market Station)
+    # is insufficient for inclusion in a training or validation cohort.
+    for spec in ACTIVE_ROUTE_BUILDINGS:
+        if re.fullmatch(rf"{re.escape(spec.short_name)}역?(?:[동서남북]광장|[남북]부|(?:\d+번)?출구)", compact):
+            return spec.building_id
+        english = re.escape(spec.building_id.removesuffix("_stn"))
+        if re.fullmatch(rf"{english}(?:station|stn)exit\d+", compact):
+            return spec.building_id
+
+    for sub, canonical in LEGACY_SUBSTRING_ALIASES:
         if sub in low or sub in compact:
             return canonical
-
-    # Match 2-char Korean station names at token boundary (e.g. "부평 상가", "간석 출구", "동암-남부")
-    tokens = [tok for tok in re.split(r"[\s_\-/(),·]+", text.lower()) if tok]
-    for tok in tokens:
-        for short_name, canonical in SHORT_KOREAN_TOKEN_ALIASES:
-            if tok == short_name or tok.startswith(short_name + "역"):
-                return canonical
 
     return None
 

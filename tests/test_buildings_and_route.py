@@ -20,7 +20,7 @@ from analysis.intake import main as intake_cli_main
 from analysis.intake import _compute_route_progress, _render_route_progress_markdown
 from analysis.loader import load_sessions
 from analysis.preprocess import preprocess_session
-from analysis.reid import evaluate_lobby_reid_loso_suite
+from analysis.reid import evaluate_lobby_reid_loso_suite, fit_lobby_reid_model
 from analysis.run import run_pipeline
 from analysis.schema import ExternalTestLockError, PredictedEvent, ScanRecord, assign_splits
 from analysis.synthetic import generate_synthetic_session
@@ -55,6 +55,10 @@ def test_central_building_config_and_custom_name_mapping() -> None:
     assert normalize_building_key("custom_8", "간석역") == "ganseok_stn"
     assert normalize_building_key("custom_9", "간석 1번출구") == "ganseok_stn"
     assert normalize_building_key("custom_10", "Ganseok Station") == "ganseok_stn"
+    assert normalize_building_key("custom_12", "간석역 (외부 시험)") == "ganseok_stn"
+    assert normalize_building_key("custom_13", "Ganseok Station - platform 1") == "ganseok_stn"
+    assert normalize_building_key("custom_14", "Bupyeong Station Exit 2") == "bupyeong_stn"
+    assert normalize_building_key("custom_15", "부평역 지상상가") == "bupyeong_stn"
 
     # Preset IDs (e.g. dev_home) take priority over display name
     assert normalize_building_key("dev_home", "부평역 테스트") == "dev_home"
@@ -65,6 +69,31 @@ def test_central_building_config_and_custom_name_mapping() -> None:
     # Legacy buildings remain recognized
     assert normalize_building_key("inha_60th", "인하대 60주년기념관") == "inha_60th"
     assert normalize_building_key("inha_univ_stn", "인하대역") == "inha_univ_stn"
+
+
+@pytest.mark.parametrize("name", [
+    "Bupyeong Market Station", "Bupyeong-gu Office Station", "East Bupyeong Station",
+    "Bupyeong Station Plaza Hotel", "부평 시장역", "부평역사거리", "부평역 근처 아파트",
+])
+def test_distinct_custom_locations_keep_their_id(name: str) -> None:
+    assert normalize_building_key("custom_42", name) == "custom_42"
+
+
+def test_custom_market_station_excluded_from_quota_and_lobby_evaluation(tmp_path: Path) -> None:
+    folder = generate_synthetic_session(
+        tmp_path, "market", "custom_42", "2026-12-13T10:00:00+09:00", "train", "bag",
+        [{"kind": "elevator", "duration_s": 12, "from_floor": "1", "to_floor": "2", "from_lobby": "East"}],
+    )
+    meta_path = folder / "session.json"
+    meta = json.loads(meta_path.read_text())
+    meta.update(building_id="custom_42", building_name="Bupyeong Market Station")
+    meta_path.write_text(json.dumps(meta))
+    session, = load_sessions(tmp_path)
+    events = [{"building": session.building_key, "kind": "elevator", "carry": "bag"}]
+    rp = _compute_route_progress([session], events, [])
+    assert rp["stations"]["bupyeong_stn"]["kinds"]["elevator"]["actual"] == 0
+    assert rp["lobby_reid_progress"]["n_elevator_rides"] == 0
+    assert fit_lobby_reid_model([session], {"market": preprocess_session(session)}) is None
 
 
 def test_route_default_split_roles_and_custom_ganseok_lock(tmp_path: Path) -> None:
@@ -388,6 +417,34 @@ def test_lobby_readiness_needs_marks_for_each_lobby(tmp_path: Path) -> None:
     assert progress()["ready"]
     lines = _render_route_progress_markdown(_compute_route_progress([session], events, []))
     assert any("로비 도착" in line and "4/4" in line for line in lines)
+
+
+@pytest.mark.parametrize("floors, expected_lobbies, missing, ready", [
+    (("1", "2", "1", "2"), 4, 0, False),
+    (("1", "", "2", " "), 2, 2, False),
+    (("1", "1F", "2층", "2"), 2, 0, True),
+])
+def test_readiness_uses_fitted_floor_lobby_identity(tmp_path, floors, expected_lobbies, missing, ready):
+    generate_synthetic_session(
+        tmp_path, "bp", "bupyeong_stn", "2026-12-13T10:00:00+09:00", "train", "bag",
+        [{"kind": "elevator", "duration_s": 12, "from_floor": floor, "to_floor": "3", "from_lobby": name}
+         for floor, name in zip(floors, ("East", "East", "West", "West"))],
+    )
+    session, = load_sessions(tmp_path)
+    for i, ride in enumerate(session.events):
+        session.scans.append(ScanRecord(100 + i, ride.t_start_ns - 1, None, "lobby_mark", False, "timeout"))
+    model = fit_lobby_reid_model([session], {"bp": preprocess_session(session)})
+    rp = _compute_route_progress([session], [], [])
+    lp = rp["lobby_reid_progress"]
+    assert lp["ready"] is ready
+    assert lp["n_distinct_lobbies"] == expected_lobbies
+    assert lp["missing_from_floor_count"] == missing
+    assert {(r["floor_key"], r["lobby"]) for r in lp["by_floor_and_lobby"]} == set(model.templates)
+    assert sum(r["marked_rides"] for r in lp["by_floor_and_lobby"]) == 4 - missing
+    assert json.loads(json.dumps(rp)) == rp
+    report = "\n".join(_render_route_progress_markdown(rp))
+    assert f"출발층 미입력 {missing}건" in report
+    assert "1 / East" in report
 
 
 @pytest.mark.parametrize("imbalanced", ["elevator", "ordinary", "single", "none"])
