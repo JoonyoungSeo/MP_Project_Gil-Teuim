@@ -42,6 +42,7 @@ public final class AppState {
     public static volatile int lobbyMarkCount = 0;
 
     // 실시간 감지 서비스 상태 (UI / 빠른 설정 타일 읽기 전용)
+    public static volatile boolean detectForegroundStarted = false;
     public static volatile boolean detecting = false;
     public static volatile boolean detectStopping = false;
     public static volatile long detectBuildingId = -1;

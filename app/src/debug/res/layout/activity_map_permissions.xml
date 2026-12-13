@@ -1,0 +1,20 @@
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="22dp">
+        <TextView style="@style/MapHeading" android:text="@string/map_permission_title" />
+        <TextView style="@style/MapLine" android:text="@string/map_permission_info" />
+        <TextView style="@style/MapHeading" android:text="@string/map_fine" />
+        <TextView style="@style/MapLine" android:text="@string/map_fine_info" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/map_fine" style="@style/MapAction" />
+        <TextView style="@style/MapHeading" android:text="@string/map_bg" />
+        <TextView style="@style/MapLine" android:text="@string/map_bg_info" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/map_bg" style="@style/MapAction" />
+        <TextView style="@style/MapHeading" android:text="@string/map_notifications" />
+        <TextView style="@style/MapLine" android:text="@string/map_notifications_info" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/map_notifications" style="@style/MapAction" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/map_settings" style="@style/MapSecondary" android:text="@string/map_settings" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/map_return" style="@style/MapSecondary" android:text="@string/map_return" />
+        <TextView style="@style/MapLine" android:text="@string/map_privacy" />
+    </LinearLayout>
+</ScrollView>

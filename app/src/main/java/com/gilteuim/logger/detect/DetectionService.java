@@ -20,6 +20,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 
+import com.gilteuim.logger.BuildConfig;
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.AppState;
 import com.gilteuim.logger.collect.DeviceInfo;
@@ -308,6 +309,7 @@ public class DetectionService extends Service {
         if (rawSession != null) writeDetectSessionJson("recording", null);
 
         stopping = false;
+        AppState.detectForegroundStarted = foregroundStarted;
         AppState.detecting = true;
         AppState.detectStopping = false;
         AppState.detectBuildingId = building.id;
@@ -474,6 +476,7 @@ public class DetectionService extends Service {
         main.removeCallbacks(ticker);
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         AppState.detecting = false;
+        AppState.detectForegroundStarted = false;
         AppState.detectStopping = false;
         AppState.detectSessionId = null;
         stopping = false;
@@ -554,7 +557,8 @@ public class DetectionService extends Service {
     }
 
     private NotificationCompat.Builder baseNotif(String text) {
-        PendingIntent open = PendingIntent.getActivity(this, 10, new Intent(this, HomeActivity.class),
+        Intent target = RideNotifier.destination(this, building == null ? -1 : building.id, HomeActivity.class);
+        PendingIntent open = PendingIntent.getActivity(this, 10, target,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Intent stop = new Intent(this, DetectionService.class).setAction(ACTION_STOP)
                 .putExtra(EXTRA_STOP_REASON, "notif_stop");
@@ -562,7 +566,8 @@ public class DetectionService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new NotificationCompat.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_collect)
-                .setContentTitle(getString(R.string.detect_notif_title))
+                .setContentTitle("debug".equals(BuildConfig.BUILD_TYPE) && building != null
+                        ? building.name + "에서 탑승 감지 중" : getString(R.string.detect_notif_title))
                 .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

@@ -10,6 +10,7 @@ import android.os.Build;
 
 import androidx.core.app.NotificationCompat;
 
+import com.gilteuim.logger.BuildConfig;
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.DeviceInfo;
 import com.gilteuim.logger.data.BuildingEntity;
@@ -20,7 +21,7 @@ import com.gilteuim.logger.ui.RideConfirmActivity;
 import java.util.Locale;
 
 /**
- * 탑승 확인 알림(사건 1건당 알림 1개, 액션 3개 + 본문 탭 수정 화면) 및
+ * 탑승 확인 알림(사건 1건당 알림 1개, 액션 3개 + 본문 탭 상세 화면) 및
  * 백그라운드 위치 권한이 없을 때의 지오펜스 진입 안내 알림을 발행한다.
  * POST_NOTIFICATIONS 거절 시 알림만 생략하고 앱 내 미확정 목록으로 이어지게 한다.
  */
@@ -50,6 +51,19 @@ public final class RideNotifier {
         return 20_000 + (int) (Math.abs(candidateId) % 10_000);
     }
 
+    /** The map component is declared only in the debug manifest. */
+    static Intent destination(Context context, long buildingId, Class<?> fallback) {
+        if (!"debug".equals(BuildConfig.BUILD_TYPE)) {
+            Intent legacy = new Intent(context, fallback);
+            if (fallback == RideConfirmActivity.class) {
+                legacy.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            }
+            return legacy;
+        }
+        return new Intent().setClassName(context, "com.gilteuim.logger.map.NotificationMapActivity")
+                .putExtra(DetectionService.EXTRA_BUILDING_ID, buildingId);
+    }
+
     /** 감지된 탑승 후보 1건에 대해 확인 질문 알림을 띄운다. */
     public static void showRideConfirmation(Context ctx, RideCandidateEntity cand) {
         if (cand == null || !canPostNotifications(ctx)) return;
@@ -65,10 +79,9 @@ public final class RideNotifier {
         int notifId = cand.notificationId != 0 ? cand.notificationId : notificationIdFor(cand.id);
         int baseReq = 30_000 + (int) (Math.abs(cand.id) % 5_000) * 4;
 
-        // 본문 탭 → 수정 화면 (층·로비·수단 수정, 새 로비 이름 입력)
-        Intent editIntent = new Intent(ctx, RideConfirmActivity.class)
-                .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, cand.id)
-                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        // 감지 앱은 건물 카드에서 후보를 강조한 뒤 기존 수정 화면으로 연결한다.
+        Intent editIntent = destination(ctx, cand.buildingId, RideConfirmActivity.class)
+                .putExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, cand.id);
         PendingIntent contentPi = PendingIntent.getActivity(
                 ctx, baseReq, editIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

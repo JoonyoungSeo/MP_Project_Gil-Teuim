@@ -1,0 +1,75 @@
+<resources>
+    <string name="map_meters">감지 반경 %1$s　(50–500 m)</string>
+    <string name="map_preserve_radius">기존 반경 %1$s 유지 · 슬라이더를 움직이면 50–500 m로 변경됩니다.</string>
+    <string name="map_sheet_title">%1$s ﹀</string>
+    <color name="map_active">#087455</color>
+    <color name="map_wait">#225BC2</color>
+    <color name="map_off">#586573</color>
+    <string name="map_reposition">지도를 길게 눌러 중심을 옮길 수 있어요.</string>
+    <string name="map_search">등록 건물 검색</string>
+    <string name="map_all">전체</string>
+    <string name="map_active">감지 중</string>
+    <string name="map_wait">감시 대기</string>
+    <string name="map_off">꺼짐</string>
+    <string name="map_locate">내 위치 찾기</string>
+    <string name="map_menu">시설 기록과 기존 홈 메뉴</string>
+    <string name="map_sheet">카드 크기 변경</string>
+    <string name="map_add">＋ 건물 추가</string>
+    <string name="map_edit">반경 편집</string>
+    <string name="map_auto">진입 시 자동 감지</string>
+    <string name="map_building">건물 이름</string>
+    <string name="map_radius">감지 반경 (미터)</string>
+    <string name="map_trial">시험용 모델</string>
+    <string name="station_credit">역 위치 © OpenStreetMap contributors</string>
+    <string name="map_credit">© OpenStreetMap contributors</string>
+    <string name="map_permission_title">탑승 알림을 받으려면</string>
+    <string name="map_permission_info">등록한 건물에 들어갈 때 자동으로 감지를 시작할 수 있어요. 필요한 권한을 하나씩 확인해 주세요.</string>
+    <string name="map_fine">1　정확한 위치</string>
+    <string name="map_fine_info">내 위치 표시와 감지 시작에 사용합니다. 정확한 위치를 선택하고 앱 사용 중 허용해 주세요.</string>
+    <string name="map_bg">2　백그라운드 위치</string>
+    <string name="map_bg_info">건물에 들어오면 자동으로 시작하려면 앱 정보 → 권한 → 위치 → 항상 허용을 선택하세요. 이 단계는 건너뛰고 직접 시작해도 됩니다.</string>
+    <string name="map_notifications">3　알림</string>
+    <string name="map_notifications_info">감지 중인 건물과 탑승 질문을 알려 드립니다. 알림을 끄면 시설 기록에서 미확정 탑승을 확인할 수 있어요.</string>
+    <string name="map_return">지도로 돌아가기</string>
+    <string name="map_settings">앱 설정 열기</string>
+    <string name="map_privacy">지도를 볼 때 표시 지역을 지도 제공업체(Google Maps 또는 OpenStreetMap)에 요청합니다. 검색은 기기에 저장한 건물 이름만 사용합니다.</string>
+    <style name="MapLine">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:paddingVertical">6dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
+    </style>
+    <style name="MapHeading" parent="MapLine">
+        <item name="android:textAppearance">?attr/textAppearanceTitleLarge</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="MapAction" parent="Widget.Material3.Button">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">54dp</item>
+    </style>
+    <style name="MapSecondary" parent="Widget.Material3.Button.TonalButton">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:paddingHorizontal">14dp</item>
+    </style>
+    <style name="MapChip" parent="Widget.Material3.Chip.Filter">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="chipBackgroundColor">@color/map_chip</item>
+        <item name="ensureMinTouchTargetSize">true</item>
+    </style>
+    <style name="MapIcon" parent="Widget.Material3.Button.IconButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+    </style>
+    <style name="MapCorners">
+        <item name="cornerSizeTopLeft">26dp</item>
+        <item name="cornerSizeTopRight">26dp</item>
+        <item name="cornerFamily">rounded</item>
+    </style>
+</resources>
