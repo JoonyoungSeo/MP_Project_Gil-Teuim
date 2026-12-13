@@ -1,0 +1,84 @@
+package com.gilteuim.logger.map;
+
+import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.data.FacilityEntity;
+import com.gilteuim.logger.data.RideCandidateEntity;
+import com.gilteuim.logger.geofence.GeofenceManager;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/** UI-only projection. Never mutate Room entities while previewing a radius. */
+final class MapState {
+    enum Status { ACTIVE, WAITING, OFF }
+
+    static final class Counts {
+        int elevators;
+        int escalators;
+
+        void add(FacilityEntity f) {
+            if ("elevator".equals(f.kind)) elevators++;
+            if ("escalator".equals(f.kind)) escalators++;
+        }
+    }
+
+    static final class Place {
+        final BuildingEntity building;
+        final Counts counts = new Counts();
+        final Map<String, Counts> groups = new LinkedHashMap<>();
+        final List<FacilityEntity> facilities;
+        final List<RideCandidateEntity> rides;
+
+        Place(BuildingEntity b, List<FacilityEntity> facilities, List<RideCandidateEntity> rides) {
+            building = b;
+            this.facilities = facilities;
+            this.rides = rides;
+            for (FacilityEntity f : facilities) {
+                counts.add(f);
+                String group = location(f);
+                groups.computeIfAbsent(group, key -> new Counts()).add(f);
+            }
+        }
+
+        boolean located() {
+            return GeofenceManager.isValidCoordinates(building.latitude, building.longitude);
+        }
+
+        Status status(long activeId, boolean registered) {
+            if (building.id == activeId && activeId > 0) return Status.ACTIVE;
+            return registered && building.geofenceEnabled && located() ? Status.WAITING : Status.OFF;
+        }
+
+        boolean matches(String query, Status filter, Status status) {
+            return (filter == null || filter == status)
+                    && building.name.toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT));
+        }
+
+        FacilityEntity match(RideCandidateEntity ride) {
+            if (ride == null || ride.buildingId != building.id || ride.matchedFacilityId <= 0) return null;
+            for (FacilityEntity f : facilities) {
+                if (f.id == ride.matchedFacilityId && f.buildingId == building.id) return f;
+            }
+            return null;
+        }
+    }
+
+    static String location(FacilityEntity f) {
+        return (blank(f.floorLabel) ? "층 미지정" : f.floorLabel)
+                + " · " + (blank(f.lobbyName) ? "로비 미지정" : f.lobbyName);
+    }
+
+    static boolean blank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    static float radius(float meters) {
+        return !Float.isFinite(meters) || meters <= 0 ? GeofenceManager.DEFAULT_RADIUS_M : Math.max(50, meters);
+    }
+
+    static int sliderRadius(float meters) {
+        return Math.min(500, Math.round(radius(meters)));
+    }
+}

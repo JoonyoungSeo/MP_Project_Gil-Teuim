@@ -1,0 +1,18 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/map_editor" android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:visibility="gone">
+    <com.google.android.material.textfield.TextInputLayout android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:hint="@string/map_building">
+        <com.google.android.material.textfield.TextInputEditText android:id="@+id/map_name"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:inputType="textCapWords" android:imeOptions="actionDone" />
+    </com.google.android.material.textfield.TextInputLayout>
+    <TextView android:id="@+id/map_meters" style="@style/MapLine" />
+    <com.google.android.material.slider.Slider android:id="@+id/map_slider" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:contentDescription="@string/map_radius"
+        android:valueFrom="50" android:valueTo="500" android:stepSize="1" android:value="200" />
+    <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/map_auto" style="@style/MapLine"
+        android:minHeight="48dp" android:text="@string/map_auto" />
+    <TextView style="@style/MapLine" android:text="@string/map_reposition" />
+    <com.google.android.material.button.MaterialButton android:id="@+id/map_save" style="@style/MapAction" android:text="@string/save" />
+</LinearLayout>

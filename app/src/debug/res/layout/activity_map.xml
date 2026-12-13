@@ -1,0 +1,69 @@
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <FrameLayout android:id="@+id/map_canvas" android:layout_width="match_parent" android:layout_height="match_parent" />
+    <LinearLayout android:id="@+id/map_top" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" android:paddingHorizontal="12dp"
+        android:paddingTop="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:background="@drawable/map_panel" android:elevation="4dp"
+            android:paddingStart="16dp" android:paddingEnd="4dp">
+            <EditText android:id="@+id/map_query" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:minHeight="52dp" android:background="@null"
+                android:drawableStart="@drawable/map_search" android:drawablePadding="12dp"
+                android:importantForAutofill="no" android:hint="@string/map_search" android:inputType="text" android:imeOptions="actionSearch"
+                android:textSize="16sp" android:maxLines="1" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/map_menu" style="@style/MapIcon"
+                android:contentDescription="@string/map_menu" app:icon="@drawable/map_menu" />
+        </LinearLayout>
+        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical">
+                <com.google.android.material.button.MaterialButton android:id="@+id/map_status" style="@style/MapSecondary" />
+                <TextView android:id="@+id/map_trial" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp" android:paddingHorizontal="12dp" android:paddingVertical="7dp"
+                    android:background="@drawable/map_panel" android:text="@string/map_trial" android:textStyle="bold" />
+            </LinearLayout>
+        </HorizontalScrollView>
+        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:scrollbars="none">
+            <com.google.android.material.chip.ChipGroup android:id="@+id/map_filter" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" app:singleLine="true" app:singleSelection="true"
+                app:selectionRequired="true" app:checkedChip="@id/map_all">
+                <com.google.android.material.chip.Chip style="@style/MapChip" android:id="@+id/map_all" android:text="@string/map_all" />
+                <com.google.android.material.chip.Chip style="@style/MapChip" android:id="@+id/map_active" android:text="@string/map_active" />
+                <com.google.android.material.chip.Chip style="@style/MapChip" android:id="@+id/map_wait" android:text="@string/map_wait" />
+                <com.google.android.material.chip.Chip style="@style/MapChip" android:id="@+id/map_off" android:text="@string/map_off" />
+            </com.google.android.material.chip.ChipGroup>
+        </HorizontalScrollView>
+    </LinearLayout>
+    <TextView android:id="@+id/map_credit" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:minHeight="32dp" android:gravity="center" android:paddingHorizontal="10dp" android:layout_marginStart="8dp"
+        android:text="@string/map_credit" android:textSize="12sp"
+        android:background="@drawable/map_panel" android:clickable="true" android:focusable="true" />
+    <com.google.android.material.floatingactionbutton.FloatingActionButton android:id="@+id/map_locate"
+        android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="end"
+        android:layout_marginEnd="14dp" android:contentDescription="@string/map_locate"
+        app:srcCompat="@drawable/map_locate" />
+    <LinearLayout android:id="@+id/map_sheet" android:layout_width="match_parent" android:layout_height="match_parent"
+        android:orientation="vertical" android:clickable="true" android:elevation="10dp"
+        app:backgroundTint="?attr/colorSurface" app:shapeAppearance="@style/MapCorners"
+        app:behavior_fitToContents="false" app:behavior_peekHeight="105dp"
+        app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center_vertical" android:paddingHorizontal="16dp" android:paddingTop="8dp">
+            <TextView android:id="@+id/map_title" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:textAppearance="?attr/textAppearanceTitleLarge"
+                android:textStyle="bold" android:minHeight="48dp" android:gravity="center_vertical"
+                android:contentDescription="@string/map_sheet" android:maxLines="2" android:ellipsize="end" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/map_action" style="@style/MapSecondary" />
+        </LinearLayout>
+        <androidx.core.widget.NestedScrollView android:id="@+id/map_scroll" android:layout_width="match_parent"
+            android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:paddingHorizontal="16dp" android:paddingBottom="24dp">
+                <LinearLayout android:id="@+id/map_content" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical" />
+                <include layout="@layout/map_editor" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
+    </LinearLayout>
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

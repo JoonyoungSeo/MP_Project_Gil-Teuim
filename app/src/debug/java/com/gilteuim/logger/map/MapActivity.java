@@ -1,0 +1,553 @@
+package com.gilteuim.logger.map;
+
+import static com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_COLLAPSED;
+import static com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED;
+import static com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_HALF_EXPANDED;
+
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
+import androidx.room.InvalidationTracker;
+
+import com.gilteuim.logger.R;
+import com.gilteuim.logger.collect.AppState;
+import com.gilteuim.logger.collect.CollectionService;
+import com.gilteuim.logger.collect.DeviceInfo;
+import com.gilteuim.logger.collect.Prefs;
+import com.gilteuim.logger.data.AppDatabase;
+import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.detect.DetectionService;
+import com.gilteuim.logger.detect.ModelLoader;
+import com.gilteuim.logger.diag.DiagState;
+import com.gilteuim.logger.geofence.GeofenceManager;
+import com.gilteuim.logger.map.BuildingMap.Pin;
+import com.gilteuim.logger.map.BuildingMap.Position;
+import com.gilteuim.logger.map.MapState.Place;
+import com.gilteuim.logger.map.MapState.Status;
+import com.gilteuim.logger.ui.BaseActivity;
+import com.gilteuim.logger.ui.FacilitiesActivity;
+import com.gilteuim.logger.ui.HomeActivity;
+import com.gilteuim.logger.ui.RideConfirmActivity;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
+import com.google.android.gms.tasks.CancellationTokenSource;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
+import com.google.android.material.chip.ChipGroup;
+import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.slider.Slider;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MapActivity extends BaseActivity implements BuildingMap.Listener {
+    private static final Position INHA = new Position(37.4481, 126.6495);
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final InvalidationTracker.Observer changes = new InvalidationTracker.Observer(
+            "facility", "ride_candidate", "building") {
+        @Override public void onInvalidated(@NonNull Set<String> tables) {
+            runOnUiThread(() -> { if (visible) reload(); });
+        }
+    };
+    private MapRepository repository;
+    private MapRepository.Snapshot snapshot;
+    private BuildingMap map;
+    private MapCard card;
+    private BottomSheetBehavior<View> behavior;
+    private View canvas, top, sheet, locate, credit, scroll;
+    private TextView status;
+    private EditText query, name;
+    private ChipGroup filters;
+    private Slider slider;
+    private MaterialSwitch auto;
+    private long selected = -1, candidate = -1, editingId = -1;
+    private long active = -1;
+    private Position draft;
+    private boolean visible, registered, focusSelection, reset, saving, stopping;
+    private int generation, syncGeneration;
+    private CancellationTokenSource location;
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            if (!visible) return;
+            long current = AppState.detecting ? AppState.detectBuildingId : -1;
+            if (active != current || stopping != AppState.detectStopping) {
+                active = current;
+                stopping = AppState.detectStopping;
+                render();
+            }
+            canvas.postDelayed(this, 1000);
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        setContentView(R.layout.activity_map);
+        repository = new MapRepository(AppDatabase.get(this));
+        canvas = findViewById(R.id.map_canvas);
+        top = findViewById(R.id.map_top);
+        sheet = findViewById(R.id.map_sheet);
+        locate = findViewById(R.id.map_locate);
+        credit = findViewById(R.id.map_credit);
+        scroll = findViewById(R.id.map_scroll);
+        status = findViewById(R.id.map_status);
+        query = findViewById(R.id.map_query);
+        filters = findViewById(R.id.map_filter);
+        name = findViewById(R.id.map_name);
+        slider = findViewById(R.id.map_slider);
+        auto = findViewById(R.id.map_auto);
+        card = new MapCard(this);
+        map = new OsmBuildingMap(findViewById(R.id.map_canvas), this);
+        bindSheet();
+        bindControls();
+        if (state == null) {
+            map.focus(INHA, 15, 0);
+            open(getIntent());
+            focusSelection = true;
+        } else {
+            selected = state.getLong("selected");
+            candidate = state.getLong("candidate");
+            map.focus(new Position(state.getDouble("lat"), state.getDouble("lon")), state.getDouble("zoom"), 0);
+            if (state.containsKey("draftLat")) {
+                draft = new Position(state.getDouble("draftLat"), state.getDouble("draftLon"));
+                editingId = state.getLong("editingId");
+            }
+        }
+        android.content.Context app = getApplicationContext();
+        new Thread(() -> CollectionService.recoverAborted(app), "map-recovery").start();
+        io.execute(() -> {
+            repository.seed();
+            try {
+                boolean dummy = ModelLoader.load(app).isDummyModel;
+                runOnUiThread(() -> findViewById(R.id.map_trial).setVisibility(dummy ? View.VISIBLE : View.GONE));
+            } catch (Exception e) {
+                runOnUiThread(() -> ((TextView) findViewById(R.id.map_trial)).setText("모델 오류"));
+            }
+        });
+    }
+
+    private void bindSheet() {
+        behavior = BottomSheetBehavior.from(sheet);
+        behavior.addBottomSheetCallback(new BottomSheetBehavior.BottomSheetCallback() {
+            @Override public void onStateChanged(@NonNull View v, int state) { positionButtons(); }
+            @Override public void onSlide(@NonNull View v, float offset) { positionButtons(); }
+        });
+        // CoordinatorLayout offsets the sheet after the child's own layout callback.
+        sheet.getViewTreeObserver().addOnGlobalLayoutListener(this::positionButtons);
+        findViewById(R.id.map_title).setOnClickListener(v -> behavior.setState(switch (behavior.getState()) {
+            case STATE_COLLAPSED -> STATE_HALF_EXPANDED;
+            case STATE_HALF_EXPANDED -> STATE_EXPANDED;
+            default -> STATE_COLLAPSED;
+        }));
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (draft != null) cancelEdit();
+                else if (selected > 0 || behavior.getState() != STATE_COLLAPSED) showList();
+                else finish();
+            }
+        });
+    }
+
+    private void positionButtons() {
+        credit.setY(Math.max(0, sheet.getTop() - credit.getHeight() - dp(6)));
+        locate.setY(sheet.getTop() - locate.getHeight() - dp(10));
+        locate.setVisibility(draft == null && locate.getY() > top.getBottom() ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    private void bindControls() {
+        credit.setOnClickListener(v -> startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://www.openstreetmap.org/copyright"))));
+        locate.setOnClickListener(v -> locate());
+        status.setOnClickListener(v -> permissions());
+        findViewById(R.id.map_menu).setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("길트임").setItems(new String[]{"시설 기록 · 미확정 탑승", "권한 설정", "기존 홈 · 수집 및 설정"},
+                        (dialog, which) -> startActivity(new Intent(this, switch (which) {
+                            case 0 -> FacilitiesActivity.class;
+                            case 1 -> PermissionActivity.class;
+                            default -> HomeActivity.class;
+                        }))).show());
+        query.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) { if (query.hasFocus()) filterChanged(); }
+        });
+        query.setOnEditorActionListener((v, action, event) -> {
+            hideKeyboard();
+            filterChanged();
+            return true;
+        });
+        filters.setOnCheckedStateChangeListener((group, ids) -> filterChanged());
+        slider.setLabelFormatter(value -> Math.round(value) + " m");
+        slider.addOnChangeListener((s, value, user) -> preview());
+        findViewById(R.id.map_save).setOnClickListener(v -> save());
+    }
+
+    private void filterChanged() {
+        if (reset || draft != null || snapshot == null) return;
+        cancelLocation();
+        selected = candidate = -1;
+        focusSelection = false;
+        scroll.scrollTo(0, 0);
+        behavior.setState(STATE_HALF_EXPANDED);
+        render();
+    }
+
+    private void clearFilter() {
+        reset = true;
+        query.setText("");
+        filters.check(R.id.map_all);
+        reset = false;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.hasExtra(DetectionService.EXTRA_BUILDING_ID)) {
+            cancelLocation();
+            hideKeyboard();
+            open(intent);
+            if (visible) reload();
+        }
+    }
+
+    private void open(Intent intent) {
+        draft = null;
+        clearFilter();
+        selected = intent.getLongExtra(DetectionService.EXTRA_BUILDING_ID, -1);
+        candidate = intent.getLongExtra(RideConfirmActivity.EXTRA_CANDIDATE_ID, -1);
+        focusSelection = true;
+        scroll.scrollTo(0, 0);
+        if (selected > 0) behavior.setState(STATE_HALF_EXPANDED);
+    }
+
+    @Override protected void onSaveInstanceState(@NonNull Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putLong("selected", selected);
+        out.putLong("candidate", candidate);
+        Position center = map.at(canvas.getHeight() / 2);
+        out.putDouble("lat", center.lat());
+        out.putDouble("lon", center.lon());
+        out.putDouble("zoom", map.zoom());
+        if (draft != null && !saving) {
+            out.putLong("editingId", editingId);
+            out.putDouble("draftLat", draft.lat());
+            out.putDouble("draftLon", draft.lon());
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        visible = true;
+        map.resume();
+        AppDatabase.get(this).getInvalidationTracker().addObserver(changes);
+        ticker.run();
+        sync();
+        reload();
+    }
+
+    @Override protected void onPause() {
+        visible = false;
+        canvas.removeCallbacks(ticker);
+        AppDatabase.get(this).getInvalidationTracker().removeObserver(changes);
+        cancelLocation();
+        map.pause();
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        io.shutdown();
+        map.destroy();
+        super.onDestroy();
+    }
+
+    private void sync() {
+        int request = ++syncGeneration;
+        registered = false;
+        io.execute(() -> GeofenceManager.syncIfChanged(getApplicationContext(), (ok, message) ->
+                runOnUiThread(() -> {
+                    if (isDestroyed() || request != syncGeneration) return;
+                    registered = ok && GeofenceManager.hasGeofencePermissions(this);
+                    if (!ok && visible && GeofenceManager.hasGeofencePermissions(this)) toast(message);
+                    if (visible) render();
+                })));
+    }
+
+    private void reload() {
+        int request = ++generation;
+        long rideId = candidate, buildingId = selected;
+        io.execute(() -> {
+            MapRepository.Snapshot data = repository.load(rideId, buildingId);
+            runOnUiThread(() -> {
+                if (isDestroyed() || request != generation || !visible) return;
+                snapshot = data;
+                if (selected > 0 && snapshot.find(selected) == null) {
+                    selected = candidate = -1;
+                    toast("건물을 찾지 못했습니다.");
+                }
+                render();
+                if (focusSelection && draft == null) {
+                    focusSelection = false;
+                    Place place = snapshot.find(selected);
+                    if (selected < 0) {
+                        place = snapshot.find(active);
+                        if (place == null || !place.located()) {
+                            for (Place p : snapshot.places()) if (p.located()) { place = p; break; }
+                        }
+                    }
+                    if (place != null && place.located()) focus(place);
+                }
+            });
+        });
+    }
+
+    private void render() {
+        top.setVisibility(draft == null ? View.VISIBLE : View.GONE);
+        positionButtons();
+        if (draft != null) {
+            card.header(editingId > 0 ? "반경 편집" : "건물 추가", "취소", this::cancelEdit, true);
+            preview();
+            return;
+        }
+        if (snapshot == null) return;
+        int checked = filters.getCheckedChipId();
+        Status filter = checked == R.id.map_active ? Status.ACTIVE
+                : checked == R.id.map_wait ? Status.WAITING : checked == R.id.map_off ? Status.OFF : null;
+        Place detail = snapshot.find(selected);
+        List<Pin> pins = new ArrayList<>();
+        List<Place> matches = new ArrayList<>();
+        boolean enabled = active > 0;
+        boolean monitoring = registered && DeviceInfo.locationEnabled(this);
+        for (Place p : snapshot.places()) {
+            Status state = p.status(active, monitoring);
+            if (state == Status.WAITING) enabled = true;
+            if (p != detail && !p.matches(query.getText().toString(), filter, state)) continue;
+            matches.add(p);
+            BuildingEntity b = p.building;
+            if (p.located()) {
+                int color = getColor(switch (state) {
+                    case ACTIVE -> R.color.map_active;
+                    case WAITING -> R.color.map_wait;
+                    case OFF -> R.color.map_off;
+                });
+                pins.add(new Pin(b.id, new Position(b.latitude, b.longitude), MapState.radius(b.geofenceRadiusM),
+                        color, b.name, "엘리베이터 " + p.counts.elevators + " · 에스컬레이터 " + p.counts.escalators));
+            }
+        }
+        status.setText(enabled ? "● 백그라운드 감지 켜짐" : "○ 백그라운드 감지 꺼짐");
+        map.render(pins, selected);
+        if (detail != null) {
+            card.detail(detail, detail.status(active, monitoring), snapshot.candidate());
+        } else {
+            card.list(matches.size(), snapshot.pending());
+            for (Place p : matches) card.item(p, p.status(active, monitoring));
+        }
+    }
+
+    @Override public void onSelect(long id) {
+        if (draft != null || snapshot == null) return;
+        cancelLocation();
+        hideKeyboard();
+        selected = id;
+        candidate = -1;
+        scroll.scrollTo(0, 0);
+        behavior.setState(STATE_HALF_EXPANDED);
+        focusSelection = true;
+        reload();
+    }
+
+    void showList() {
+        hideKeyboard();
+        selected = candidate = -1;
+        scroll.scrollTo(0, 0);
+        behavior.setState(STATE_COLLAPSED);
+        render();
+    }
+
+    @Override public void onBackgroundTap() {
+        hideKeyboard();
+        if (draft == null) showList();
+        else behavior.setState(STATE_HALF_EXPANDED);
+    }
+
+    private int centerY(boolean half) {
+        int bottom = half ? canvas.getHeight() / 2 : canvas.getHeight() - behavior.getPeekHeight();
+        int start = draft == null ? top.getHeight() : 0;
+        return Math.max(0, (start + bottom - dp(32)) / 2);
+    }
+
+    private void focus(Place p) {
+        BuildingEntity b = p.building;
+        focus(new Position(b.latitude, b.longitude), MapState.radius(b.geofenceRadiusM), selected > 0);
+    }
+
+    private void focus(Position center, float radius, boolean half) {
+        canvas.post(() -> {
+            if (!visible) return;
+            int mid = centerY(half);
+            int room = Math.max(dp(56), Math.min(canvas.getWidth() / 2, mid - (draft == null ? top.getHeight() : 0)));
+            double scale = 156543.03392 * Math.cos(Math.toRadians(center.lat())) * room / getResources().getDisplayMetrics().density / radius;
+            double zoom = Math.max(3, Math.min(19, Math.log(scale * 0.82) / Math.log(2)));
+            map.focus(center, zoom, mid - canvas.getHeight() / 2);
+        });
+    }
+
+    @Override public void onLongPress(Position position) {
+        if (draft == null) {
+            beginEdit(null, position);
+        } else if (!saving) {
+            draft = position;
+            preview();
+            behavior.setState(STATE_HALF_EXPANDED);
+            focus(position, Math.max(300, slider.getValue()), true);
+        }
+    }
+
+    void addAtCenter() {
+        beginEdit(null, map.at(centerY(behavior.getState() == STATE_HALF_EXPANDED)));
+    }
+
+    void edit(Place p) {
+        BuildingEntity b = p.building;
+        beginEdit(b, p.located() ? new Position(b.latitude, b.longitude) : map.at(centerY(true)));
+    }
+
+    private void beginEdit(BuildingEntity b, Position position) {
+        cancelLocation();
+        hideKeyboard();
+        editingId = b == null ? -1 : b.id;
+        draft = position;
+        name.setError(null);
+        name.setText(b == null ? "" : b.name);
+        auto.setChecked(b == null || b.geofenceEnabled);
+        slider.setValue(MapState.sliderRadius(b == null ? GeofenceManager.DEFAULT_RADIUS_M : b.geofenceRadiusM));
+        scroll.scrollTo(0, 0);
+        behavior.setState(STATE_HALF_EXPANDED);
+        render();
+        focus(position, Math.max(300, slider.getValue()), true);
+    }
+
+    private void preview() {
+        if (draft == null) return;
+        String meters = Math.round(slider.getValue()) + " m";
+        ((TextView) findViewById(R.id.map_meters)).setText(getString(R.string.map_meters, Math.round(slider.getValue())));
+        map.render(List.of(new Pin(-1, draft, slider.getValue(), getColor(R.color.map_wait),
+                "범위 미리보기", meters)), -1);
+    }
+
+    private void cancelEdit() {
+        if (saving) return;
+        hideKeyboard();
+        draft = null;
+        scroll.scrollTo(0, 0);
+        behavior.setState(selected > 0 ? STATE_HALF_EXPANDED : STATE_COLLAPSED);
+        render();
+        Place p = snapshot == null ? null : snapshot.find(selected);
+        if (p != null && p.located()) focus(p);
+    }
+
+    private void save() {
+        if (saving || draft == null) return;
+        String text = name.getText().toString().trim();
+        if (text.isEmpty()) { name.setError("건물 이름을 입력하세요."); return; }
+        if (!GeofenceManager.isValidCoordinates(draft.lat(), draft.lon())) {
+            toast("좌표 범위가 올바르지 않습니다.");
+            return;
+        }
+        hideKeyboard();
+        saving = true;
+        long id = editingId;
+        Position position = draft;
+        int meters = Math.round(slider.getValue());
+        boolean enabled = auto.isChecked();
+        io.execute(() -> {
+            try {
+                long saved = repository.save(id, text, position, meters, enabled);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) {
+                        GeofenceManager.syncIfChanged(getApplicationContext(), null);
+                        return;
+                    }
+                    saving = false;
+                    sync();
+                    if (draft != position) return;
+                    draft = null;
+                    clearFilter();
+                    selected = saved;
+                    candidate = -1;
+                    focusSelection = true;
+                    reload();
+                    if (visible && enabled && (!GeofenceManager.hasGeofencePermissions(this)
+                            || !com.gilteuim.logger.detect.RideNotifier.canPostNotifications(this))) permissions();
+                });
+            } catch (RuntimeException e) {
+                runOnUiThread(() -> { saving = false; toast("건물을 저장하지 못했습니다."); });
+            }
+        });
+    }
+
+    void toggle(long id) {
+        if (AppState.detectStopping) return;
+        if (AppState.detecting) {
+            if (id == AppState.detectBuildingId) startService(new Intent(this, DetectionService.class)
+                    .setAction(DetectionService.ACTION_STOP).putExtra(DetectionService.EXTRA_STOP_REASON, "user_stop"));
+            return;
+        }
+        if (AppState.collecting || DiagState.running) { toast(getString(R.string.detect_blocked_busy)); return; }
+        if (!DeviceInfo.hasLocationPermission(this)) { permissions(); return; }
+        if (!DeviceInfo.locationEnabled(this)) { startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)); return; }
+        Prefs.sp(this).edit().putLong(Prefs.K_LAST_BUILDING, id).apply();
+        startForegroundService(new Intent(this, DetectionService.class).setAction(DetectionService.ACTION_START)
+                .putExtra(DetectionService.EXTRA_BUILDING_ID, id).putExtra(DetectionService.EXTRA_TRIGGER, "manual"));
+    }
+
+    @SuppressLint("MissingPermission")
+    private void locate() {
+        if (!DeviceInfo.hasLocationPermission(this)) { permissions(); return; }
+        if (!DeviceInfo.locationEnabled(this)) { startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)); return; }
+        cancelLocation();
+        CancellationTokenSource task = new CancellationTokenSource();
+        location = task;
+        LocationServices.getFusedLocationProviderClient(this)
+                .getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, task.getToken())
+                .addOnCompleteListener(this, result -> {
+                    if (location != task) return;
+                    if (!result.isSuccessful() || result.getResult() == null) {
+                        toast("위치를 찾지 못했습니다. 잠시 후 다시 시도하세요.");
+                        return;
+                    }
+                    Position p = new Position(result.getResult().getLatitude(), result.getResult().getLongitude());
+                    showList();
+                    map.locate(p);
+                    focus(p, 200, false);
+                });
+    }
+
+    private void cancelLocation() {
+        if (location != null) location.cancel();
+        location = null;
+    }
+
+    private void permissions() { startActivity(new Intent(this, PermissionActivity.class)); }
+    private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
+    int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(canvas.getWindowToken(), 0);
+        query.clearFocus();
+        name.clearFocus();
+    }
+}

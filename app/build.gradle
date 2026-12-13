@@ -23,7 +23,7 @@ android {
         debug {
             // 기존 현장 수집 앱(com.gilteuim.logger)과 완전히 분리된 패키지로 설치해 데이터를 공유·덮어쓰지 않게 한다.
             applicationIdSuffix '.detect'
-            manifestPlaceholders = [appLabel: '길트임 감지(개발)']
+            manifestPlaceholders = [appLabel: '길트임']
         }
         release {
             minifyEnabled false
@@ -51,6 +51,7 @@ android {
 }
 
 dependencies {
+    debugImplementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation 'com.google.android.material:material:1.14.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'

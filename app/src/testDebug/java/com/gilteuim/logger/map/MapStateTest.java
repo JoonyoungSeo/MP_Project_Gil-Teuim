@@ -1,0 +1,101 @@
+package com.gilteuim.logger.map;
+
+import static com.gilteuim.logger.map.MapState.Status.*;
+import static org.junit.Assert.*;
+
+import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.data.FacilityEntity;
+import com.gilteuim.logger.data.RideCandidateEntity;
+
+import org.junit.Test;
+
+import java.util.List;
+
+public class MapStateTest {
+    private final BuildingEntity building = new BuildingEntity();
+    private final MapState.Place place = new MapState.Place(building, List.of(), List.of());
+
+    public MapStateTest() {
+        building.id = 3;
+        building.name = "인하대역 A";
+        building.latitude = 37.45;
+        building.longitude = 126.65;
+        building.geofenceEnabled = true;
+    }
+
+    @Test public void manualDetectionWinsEvenWithoutBackgroundPermission() {
+        building.geofenceEnabled = false;
+        assertEquals(ACTIVE, place.status(3, false));
+        assertEquals(OFF, place.status(4, true));
+    }
+
+    @Test public void waitingRequiresRegistrationAndValidCoordinates() {
+        assertEquals(WAITING, place.status(-1, true));
+        assertEquals(OFF, place.status(-1, false));
+        building.latitude = null;
+        assertFalse(place.located());
+        assertEquals(OFF, place.status(-1, true));
+        building.latitude = Double.NaN;
+        assertFalse(place.located());
+        building.latitude = 90.0;
+        building.longitude = -180.0;
+        assertTrue(place.located());
+        building.longitude = 181.0;
+        assertFalse(place.located());
+    }
+
+    @Test public void searchAndStatusFilterAreCombined() {
+        assertTrue(place.matches(" 역 a ", WAITING, WAITING));
+        assertTrue(place.matches("인하", null, ACTIVE));
+        assertFalse(place.matches("역", OFF, WAITING));
+        assertFalse(place.matches("간석", null, WAITING));
+    }
+
+    @Test public void onlyTheEditorCapsExistingRadii() {
+        assertEquals(200, MapState.sliderRadius(Float.NaN));
+        assertEquals(200, MapState.sliderRadius(0));
+        assertEquals(50, MapState.sliderRadius(3));
+        assertEquals(50, MapState.sliderRadius(50));
+        assertEquals(500, MapState.sliderRadius(500));
+        assertEquals(500, MapState.sliderRadius(640));
+        assertEquals(640, MapState.radius(640), 0);
+    }
+
+    @Test public void countsFacilitiesNotRepeatedTripsOrPendingCandidates() {
+        FacilityEntity lift = facility(7, "elevator", "B1");
+        lift.confirmCount = 12;
+        MapState.Place p = new MapState.Place(building, List.of(lift, facility(8, "escalator", "B1"),
+                facility(9, "elevator", "2")), List.of(new RideCandidateEntity()));
+        assertEquals(2, p.counts.elevators);
+        assertEquals(1, p.counts.escalators);
+        assertEquals(2, p.groups.size());
+        assertEquals(1, p.groups.get("B1 · 서쪽").escalators);
+        assertEquals(1, p.groups.get("B1 · 서쪽").elevators);
+        assertEquals(0, p.groups.get("2 · 서쪽").escalators);
+    }
+
+    @Test public void notificationCannotHighlightAnUnrelatedFacility() {
+        FacilityEntity f = facility(7, "elevator", "1");
+        MapState.Place p = new MapState.Place(building, List.of(f), List.of());
+        RideCandidateEntity ride = new RideCandidateEntity();
+        ride.buildingId = building.id;
+        assertNull(p.match(ride));
+        ride.matchedFacilityId = 7;
+        assertSame(f, p.match(ride));
+        ride.buildingId++;
+        assertNull(p.match(ride));
+        ride.buildingId--;
+        f.buildingId++;
+        assertNull(p.match(ride));
+    }
+
+    private FacilityEntity facility(long id, String kind, String floor) {
+        FacilityEntity f = new FacilityEntity();
+        f.id = id;
+        f.kind = kind;
+        f.buildingId = building.id;
+        f.floorLabel = floor;
+        f.lobbyName = "서쪽";
+        return f;
+    }
+}
