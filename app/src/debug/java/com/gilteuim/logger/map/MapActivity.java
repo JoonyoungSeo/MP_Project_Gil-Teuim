@@ -364,9 +364,6 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
         top.setVisibility(draft == null ? View.VISIBLE : View.GONE);
         positionButtons();
         if (draft != null) {
-            if (BuildConfig.USE_GOOGLE_MAPS) {
-                credit.setVisibility(MapState.STATIONS.containsValue(draft) ? View.VISIBLE : View.GONE);
-            }
             card.header(editingId > 0 ? "반경 편집" : "건물 추가", "취소", this::cancelEdit, true);
             preview();
             return;
@@ -522,6 +519,9 @@ public class MapActivity extends BaseActivity implements BuildingMap.Listener {
 
     private void preview() {
         if (draft == null) return;
+        if (BuildConfig.USE_GOOGLE_MAPS) {
+            credit.setVisibility(MapState.isStationPosition(draft) ? View.VISIBLE : View.GONE);
+        }
         float value = previewMeters();
         String meters = (value == Math.round(value) ? String.valueOf(Math.round(value)) : String.valueOf(value)) + " m";
         ((TextView) findViewById(R.id.map_meters)).setText(getString(

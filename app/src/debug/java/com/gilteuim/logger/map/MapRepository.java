@@ -52,11 +52,7 @@ final class MapRepository {
         return database.runInTransaction(() -> {
             BuildingEntity b = id > 0 ? dao.building(id) : new BuildingEntity();
             if (b == null) throw new IllegalStateException("Building removed");
-            b.name = name.trim();
-            b.latitude = position.lat();
-            b.longitude = position.lon();
-            b.geofenceEnabled = enabled;
-            if (radius != null) b.geofenceRadiusM = radius;
+            applyEdit(b, name, position, radius, enabled);
             if (id <= 0) {
                 b.id = dao.insertBuilding(b);
                 b.code = SplitRole.customCode(b.id);
@@ -64,5 +60,16 @@ final class MapRepository {
             dao.updateBuilding(b);
             return b.id;
         });
+    }
+
+    static void applyEdit(BuildingEntity b, String name, BuildingMap.Position position,
+                          Integer radius, boolean enabled) {
+        // A geofence needs persisted coordinates. Otherwise leave an unchanged preset implicit.
+        boolean useDefault = !enabled && b.code != null && position.equals(MapState.STATIONS.get(b.code));
+        b.name = name.trim();
+        b.latitude = useDefault ? null : position.lat();
+        b.longitude = useDefault ? null : position.lon();
+        b.geofenceEnabled = enabled;
+        if (radius != null) b.geofenceRadiusM = radius;
     }
 }

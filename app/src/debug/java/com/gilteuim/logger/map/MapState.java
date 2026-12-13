@@ -33,12 +33,16 @@ final class MapState {
     }
 
     // Approximate station buildings from OpenStreetMap contributors, via Nominatim.
-    // Only the map sees these defaults. Registration still requires an explicit save.
+    // Registration still requires an explicit save with automatic detection enabled.
     static final Map<String, BuildingMap.Position> STATIONS = Map.of(
             "bupyeong_stn", new BuildingMap.Position(37.4895879, 126.7233791),
             "dongam_stn", new BuildingMap.Position(37.4711034, 126.7028727),
             "baegun_stn", new BuildingMap.Position(37.4834750, 126.7075117),
             "ganseok_stn", new BuildingMap.Position(37.4647781, 126.6933881));
+
+    static boolean isStationPosition(BuildingMap.Position position) {
+        return position != null && STATIONS.containsValue(position);
+    }
 
     static final class Place {
         final BuildingEntity building;
@@ -67,13 +71,14 @@ final class MapState {
         }
 
         boolean approximate() {
-            return building.latitude == null && position() != null;
+            return isStationPosition(position());
         }
 
         boolean located() { return position() != null; }
 
         boolean monitored(boolean registered) {
-            return registered && building.geofenceEnabled && !approximate() && located();
+            return registered && building.geofenceEnabled
+                    && GeofenceManager.isValidCoordinates(building.latitude, building.longitude);
         }
 
         Status status(long activeId, boolean registered) {

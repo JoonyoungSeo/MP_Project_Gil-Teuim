@@ -83,6 +83,55 @@ public class MapStateTest {
         assertFalse(place.located());
     }
 
+    @Test public void radiusOnlySaveKeepsPresetImplicitAndCreditedWhenFiltered() {
+        for (String code : MapState.STATIONS.keySet()) {
+            BuildingEntity station = new BuildingEntity();
+            station.code = code;
+            MapState.Place pin = new MapState.Place(station, List.of(), List.of());
+            BuildingMap.Position preset = pin.position();
+            MapRepository.applyEdit(station, "역", new BuildingMap.Position(preset.lat(), preset.lon()), 310, false);
+            assertNull(station.latitude);
+            assertNull(station.longitude);
+            assertEquals(310, station.geofenceRadiusM, 0);
+            MapState.Place saved = new MapState.Place(station, List.of(), List.of());
+            assertTrue(saved.matches("역", OFF, saved.status(-1, true)));
+            assertEquals(preset, saved.position());
+            assertTrue(saved.approximate());
+        }
+    }
+
+    @Test public void persistedPresetKeepsCreditEvenWhenUsedForMonitoring() {
+        building.code = "dongam_stn";
+        BuildingMap.Position preset = MapState.STATIONS.get(building.code);
+        building.latitude = preset.lat();
+        building.longitude = preset.lon();
+        building.geofenceEnabled = false;
+        assertTrue(place.approximate()); // Rows saved by the previous editor.
+        MapRepository.applyEdit(building, building.name, place.position(), 280, false);
+        assertNull(building.latitude);
+        assertNull(building.longitude);
+        MapRepository.applyEdit(building, building.name, place.position(), null, true);
+        assertEquals(WAITING, place.status(-1, true));
+        assertTrue(place.approximate());
+        MapRepository.applyEdit(building, building.name, place.position(), 320, true);
+        assertEquals(preset, place.position());
+        assertTrue(place.approximate());
+        assertEquals(WAITING, place.status(-1, true));
+    }
+
+    @Test public void movingStationPersistsNewPositionAndClearsPresetCredit() {
+        building.code = "ganseok_stn";
+        building.latitude = building.longitude = null;
+        BuildingMap.Position preset = place.position();
+        BuildingMap.Position moved = new BuildingMap.Position(preset.lat(), preset.lon() + 0.00001);
+        MapRepository.applyEdit(building, building.name, moved, null, false);
+        assertEquals(moved, place.position());
+        assertFalse(place.approximate());
+        MapRepository.applyEdit(building, building.name, place.position(), 250, false);
+        assertEquals(moved, place.position());
+        assertFalse(place.approximate());
+    }
+
     @Test public void overviewFramesAllStationCirclesAndIgnoresUnrelatedBuildings() {
         List<MapState.Place> stations = new ArrayList<>();
         for (String code : MapState.STATIONS.keySet()) {
