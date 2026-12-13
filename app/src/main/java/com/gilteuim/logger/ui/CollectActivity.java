@@ -177,8 +177,13 @@ public class CollectActivity extends BaseActivity {
     private void onUndoClicked(View v) {
         long now = SystemClock.elapsedRealtimeNanos();
         if (blocked(now) || AppState.undoKind == null) return;
+        LabelTiming timing = AppState.openTiming;
+        int message = R.string.undone_toast;
+        if (timing != null) {
+            message = timing.adjusted() ? R.string.adjusted_label_cancelled : R.string.label_cancelled;
+        }
         sendMark(v, CollectionService.ACTION_UNDO_MARK, null, now);
-        Toast.makeText(this, R.string.undone_toast, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private void confirmStop() {
