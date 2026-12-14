@@ -22,9 +22,15 @@ public final class ModelLoader {
         if (cached != null) return cached;
         AssetManager assets = ctx.getApplicationContext().getAssets();
         String model = read(assets, ASSET_NAME);
-        cached = "com.gilteuim.logger.detect".equals(BuildConfig.APPLICATION_ID)
-                ? ModelSpec.fromJson(model, read(assets, "decoder_config.json"))
-                : ModelSpec.fromJson(model);
+        if ("com.gilteuim.logger.detect".equals(BuildConfig.APPLICATION_ID)) {
+            ModelSpec parsed = ModelSpec.fromJson(model, read(assets, "decoder_config.json"));
+            if (parsed.decoding.pressureDeltaIndex < 0) {
+                throw new java.io.IOException("Detection build requires the pressure decoder");
+            }
+            cached = parsed;
+        } else {
+            cached = ModelSpec.fromJson(model);
+        }
         return cached;
     }
 

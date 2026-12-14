@@ -20,15 +20,22 @@ public final class ModelSpec {
         public final boolean requirePair;
         public final long startShiftNs;
         public final long endShiftNs;
+        public final int pressureDeltaIndex; // -1 for decoders without a pressure gate
+        public final double minHpa;
+        public final double coherence;
 
         public DecodingParams(double probThresholdElevator, double probThresholdEscalator,
                               double minDurationS, double maxMergeGapS) {
-            this(probThresholdElevator, probThresholdEscalator, minDurationS, maxMergeGapS, false, 0, 0);
+            this(probThresholdElevator, probThresholdEscalator, minDurationS, maxMergeGapS, false, 0, 0, -1, 0, 0);
         }
 
         private DecodingParams(double probThresholdElevator, double probThresholdEscalator,
                                double minDurationS, double maxMergeGapS, boolean requirePair,
-                               long startShiftNs, long endShiftNs) {
+                               long startShiftNs, long endShiftNs, int pressureDeltaIndex,
+                               double minHpa, double coherence) {
+            this.pressureDeltaIndex = pressureDeltaIndex;
+            this.minHpa = minHpa;
+            this.coherence = coherence;
             this.requirePair = requirePair;
             this.startShiftNs = startShiftNs;
             this.endShiftNs = endShiftNs;
@@ -143,7 +150,9 @@ public final class ModelSpec {
 
     public static ModelSpec fromJson(String json, String decoderJson) throws JSONException {
         JSONObject o = new JSONObject(json);
-        if (o.optBoolean("requires_custom_decoder", false) != (decoderJson != null)) {
+        boolean gated = "cap120_strong_fixed".equals(o.optString("training_policy"));
+        if ((gated && decoderJson == null)
+                || o.optBoolean("requires_custom_decoder", false) != (decoderJson != null)) {
             throw new JSONException("Model and decoder assets must be paired");
         }
         int schemaVersion = o.optInt("schema_version", 2);
@@ -261,8 +270,26 @@ public final class ModelSpec {
                     || c.getLong("start_shift_ns") > 0 || endShift < 0 || endShift > 2_000_000_000L) {
                 throw new JSONException("Unsupported or inconsistent ride decoder configuration");
             }
+            int deltaIndex = -1;
+            double minHpa = 0, coherence = 0;
+            if (gated) {
+                deltaIndex = expectedNames.indexOf("prs_delta_2s");
+                minHpa = c.getDouble("min_hpa");
+                coherence = c.getDouble("coherence");
+                if (!"strong".equals(c.getString("gate")) || !usePressure || deltaIndex < 0
+                        || !useGravity || !useContext8s || contextS != 8 || threshold != 0.70
+                        || decoding.minDurationS != 12 || decoding.maxMergeGapS != 6
+                        || minHpa != 0.28 || coherence != 0.60
+                        || c.getDouble("start_shift_ns") != -4_000_000_000L
+                        || c.getDouble("end_shift_ns") != 221_402_667L) {
+                    throw new JSONException("Inconsistent cap120_strong_fixed decoder");
+                }
+            } else if (c.has("gate") || c.has("min_hpa") || c.has("coherence")) {
+                throw new JSONException("Unexpected pressure gate for legacy model");
+            }
             decoding = new DecodingParams(threshold, threshold, decoding.minDurationS,
-                    decoding.maxMergeGapS, true, c.getLong("start_shift_ns"), endShift);
+                    decoding.maxMergeGapS, true, c.getLong("start_shift_ns"), endShift,
+                    deltaIndex, minHpa, coherence);
         }
 
         return new ModelSpec(
