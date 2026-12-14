@@ -38,6 +38,36 @@ public class CollectionPlacesTest {
         }
     }
 
+    @Test public void externalAliasesRequireTheLockedCardForNewAndExistingNames() {
+        for (String name : List.of("간석 1번출구", "Ganseok Station", "간석역 (외부 시험)", "Ganseok Station - platform 1",
+                "B", "b_ganseok_stn", "gan-seok", "간_석", "간석북광장", "간석2번출구", "간석남부",
+                "환승/간석·계단", "상가(간석)", "입구\u00a0간석\u00a0통로", "간 석 역 카페", "간석-주변")) {
+            BuildingEntity existing = building("custom_17", name);
+            assertTrue(CollectionPlaces.isCustom(existing));
+            for (String input : List.of(existing.name, CollectionPlaces.clean(name))) {
+                RoutePlan.Station target = CollectionPlaces.requiredStation(input);
+                assertSame(name, RoutePlan.byCode("ganseok_stn"), target);
+                assertEquals(SplitRole.TEST_EXTERNAL, target.splitRole);
+            }
+        }
+    }
+
+    @Test public void validationStationAliasesDoNotBecomeTrainingSessions() {
+        for (String name : List.of("백운", "백운역", "백운역 2번 출구", "백운동광장", "Baegun Station",
+                "baegun_stn", "baegun-station-exit-2")) {
+            RoutePlan.Station target = CollectionPlaces.requiredStation(name);
+            assertSame(name, RoutePlan.byCode("baegun_stn"), target);
+            assertEquals(SplitRole.VAL, target.splitRole);
+        }
+    }
+
+    @Test public void unrelatedNamesAndTrainingLocationsRemainAvailable() {
+        for (String name : List.of("카페", "시내 걷기", "간석동 카페", "간석오거리역", "백운산", "백운역 근처 아파트",
+                "Baegun Station Plaza Hotel", "B동", "부평 시장역", "동암 남광장", "Bupyeong Station")) {
+            assertNull(name, CollectionPlaces.requiredStation(name));
+        }
+    }
+
     @Test public void onlyUserBuildingsCanBeOpenedByRowId() {
         assertFalse(CollectionPlaces.isCustom(null));
         for (String code : List.of("dev_home", "inha_60th", "inha_univ_stn", "custom_18", "ganseok_stn")) {

@@ -66,7 +66,7 @@ public class StationActivity extends BaseActivity {
         dao = AppDatabase.get(this).dao();
         placeId = getIntent().getLongExtra(EXTRA_PLACE_ID, -1);
         BuildingEntity place = st == null ? selectedBuilding() : null;
-        if (st == null && place == null) { finish(); return; }
+        if (st == null && (place == null || needsStationCard(place))) { finish(); return; }
         setContentView(R.layout.activity_station);
         setSupportActionBar(findViewById(R.id.toolbar));
         enableUp();
@@ -173,6 +173,13 @@ public class StationActivity extends BaseActivity {
         return CollectionPlaces.isCustom(place) ? place : null;
     }
 
+    private boolean needsStationCard(BuildingEntity place) {
+        RoutePlan.Station required = CollectionPlaces.requiredStation(place.name);
+        if (required == null) return false;
+        Toast.makeText(this, getString(R.string.place_reserved, required.name), Toast.LENGTH_LONG).show();
+        return true;
+    }
+
     private void onStartClicked() {
         if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
         if (AppState.detecting || AppState.detectStopping) {
@@ -217,6 +224,8 @@ public class StationActivity extends BaseActivity {
             Toast.makeText(this, st == null ? R.string.place_missing : R.string.station_missing, Toast.LENGTH_LONG).show();
             return;
         }
+        // 권한 대기 중 고급 화면에서 이름이 바뀌었을 수 있어 저장할 이름으로 다시 검사한다.
+        if (st == null && needsStationCard(bld)) { finish(); return; }
         String code = st == null ? SplitRole.customCode(bld.id) : st.code;
         int checked = carryGroup.getCheckedChipId();
         String carry = RoutePlan.CARRIES[0];

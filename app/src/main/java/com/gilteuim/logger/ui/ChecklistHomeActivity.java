@@ -105,9 +105,18 @@ public class ChecklistHomeActivity extends BaseActivity {
             if (!CollectionPlaces.isCustom(b)) continue;
             View card = getLayoutInflater().inflate(R.layout.item_collection_place, host, false);
             ((TextView) card.findViewById(R.id.place_title)).setText(b.name);
+            RoutePlan.Station required = CollectionPlaces.requiredStation(b.name);
+            if (required != null) {
+                ((TextView) card.findViewById(R.id.place_role)).setText(getString(R.string.place_use_card, required.name));
+            }
             card.setOnClickListener(v -> {
                 if (AppState.collecting) {
                     startActivity(new Intent(this, CollectActivity.class));
+                    return;
+                }
+                if (required != null) {
+                    Toast.makeText(this, getString(R.string.place_reserved, required.name), Toast.LENGTH_LONG).show();
+                    openStation(required.code);
                     return;
                 }
                 startActivity(new Intent(this, StationActivity.class).putExtra(StationActivity.EXTRA_PLACE_ID, b.id));
@@ -129,6 +138,11 @@ public class ChecklistHomeActivity extends BaseActivity {
             String input = CollectionPlaces.clean(String.valueOf(name.getText()));
             if (input.isEmpty()) {
                 field.setError(getString(R.string.place_empty));
+                return;
+            }
+            RoutePlan.Station required = CollectionPlaces.requiredStation(input);
+            if (required != null) {
+                field.setError(getString(R.string.place_reserved, required.name));
                 return;
             }
             if (CollectionPlaces.add(AppDatabase.get(this), input) == null) {
