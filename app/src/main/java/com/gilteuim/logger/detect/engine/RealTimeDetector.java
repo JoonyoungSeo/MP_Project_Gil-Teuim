@@ -277,19 +277,22 @@ public final class RealTimeDetector {
 
         int start2s = nGrid - winSamples;
         double[] rawFeats = FeatureExtractor.extractWindowFeatures(slice, start2s, nGrid, winEndNs, model);
+        // 결측 대치·표준화 전 2초 기압차를 병합 판정까지 보존한다.
+        int index = model.decoding.pressureDeltaIndex;
+        double deltaHpa = index < 0 ? Double.NaN : rawFeats[index];
         double[] probs = model.predictProba(rawFeats);
         lastProbs = probs;
 
         if (model.decoding.requirePair) decoder.markSessionStart(t0Ns);
         long prevPendingStart = decoder.pendingStartNs();
-        EventDecoder.DecodedEvent finalized = decoder.onWindow(winStartNs, winEndNs, probs);
+        EventDecoder.DecodedEvent finalized = decoder.onWindow(winStartNs, winEndNs, probs, deltaHpa);
         long curPendingStart = decoder.pendingStartNs();
 
         RideCandidate cand = null;
         if (finalized != null) {
             cand = buildCandidate(finalized, activeSnapshot, winEndNs);
-            activeSnapshot = null;
         }
+        if (curPendingStart < 0) activeSnapshot = null;
 
         // 새 양성 구간이 열리면 승차 직전 스냅샷을 캡처해 둔다 (이전 후보 마감 이후에 갱신)
         if (curPendingStart >= 0 && curPendingStart != prevPendingStart) {
@@ -320,7 +323,10 @@ public final class RealTimeDetector {
     /** 센서 수신 중단 후 같은 elapsedRealtimeNanos 시간축의 종료 시각으로 한 번 마감한다. */
     public RideCandidate flush(long sessionEndNs) {
         EventDecoder.DecodedEvent finalized = decoder.flush(sessionEndNs);
-        if (finalized == null) return null;
+        if (finalized == null) {
+            activeSnapshot = null;
+            return null;
+        }
         long decNs = Math.max(latestEventNs, finalized.tEndNs);
         RideCandidate cand = buildCandidate(finalized, activeSnapshot, decNs);
         activeSnapshot = null;

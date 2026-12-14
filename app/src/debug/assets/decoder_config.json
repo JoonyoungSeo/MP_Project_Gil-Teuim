@@ -6,7 +6,10 @@
   "release": 0.7,
   "min_s": 12,
   "gap_s": 6,
+  "gate": "strong",
+  "min_hpa": 0.28,
+  "coherence": 0.6,
+  "adjust": true,
   "start_shift_ns": -4000000000,
-  "end_shift_ns": 725201447,
-  "adjust": true
+  "end_shift_ns": 221402667
 }

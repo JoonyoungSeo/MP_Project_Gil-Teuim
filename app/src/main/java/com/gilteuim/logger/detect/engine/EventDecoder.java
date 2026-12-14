@@ -35,6 +35,20 @@ public final class EventDecoder {
         }
     }
 
+    // Python 3.12 sum처럼 작은 차이를 보상한다. 구간 길이와 무관하게 고정 공간만 사용한다.
+    private static final class Sum {
+        double total, error;
+
+        void add(double value) {
+            double next = total + value;
+            error += Math.abs(total) >= Math.abs(value)
+                    ? (total - next) + value : (value - next) + total;
+            total = next;
+        }
+
+        double result() { return total + error; }
+    }
+
     private static final class Run {
         final String kind;
         final long tStartNs;
@@ -42,6 +56,26 @@ public final class EventDecoder {
         double scoreSum;
         int nWindows;
         long tConfirmNs = -1;
+        final Sum net = new Sum();
+        final Sum travel = new Sum();
+        long valid;
+        boolean pressureOk = true;
+
+        void observe(double delta) {
+            if (Double.isFinite(delta)) {
+                net.add(delta);
+                travel.add(Math.abs(delta));
+                valid++;
+            }
+        }
+
+        // 마지막 지지 창에서만 판정을 갱신한다. 뒤따른 공백은 실제로 병합될 때만 반영된다.
+        void checkpoint(ModelSpec.DecodingParams params) {
+            long windows = (tEndNs - tStartNs) / 2_000_000_000L;
+            double change = Math.abs(net.result());
+            pressureOk = valid * 5 < windows * 4
+                    || (change >= params.minHpa && change >= params.coherence * travel.result());
+        }
 
         Run(String kind, long tStartNs, long tEndNs, double score, long minDurNs) {
             this.kind = kind;
@@ -62,7 +96,7 @@ public final class EventDecoder {
         }
 
         DecodedEvent toEventIfValid(long minDurNs) {
-            if (tEndNs - tStartNs < minDurNs) return null;
+            if (!pressureOk || tEndNs - tStartNs < minDurNs) return null;
             long confirm = tConfirmNs >= 0 ? tConfirmNs : tEndNs;
             return new DecodedEvent(kind, tStartNs, tEndNs, scoreSum / nWindows, nWindows, confirm);
         }
@@ -96,13 +130,30 @@ public final class EventDecoder {
     /** 전체 세션 창 확률 배열을 한 번에 디코딩(analysis/decoding.py 와 완전 동치). */
     public static List<DecodedEvent> decodeBatch(long[] tStarts, long[] tEnds, double[][] probs,
                                                  ModelSpec.DecodingParams params) {
+        long first = tStarts.length == 0 ? 0 : tStarts[0];
+        long end = tEnds.length == 0 ? 0 : tEnds[tEnds.length - 1];
+        return decodeBatch(tStarts, tEnds, probs, null, params, first, end);
+    }
+
+    /** 기압차는 대치 전 값이며, 관측되지 않은 창은 NaN으로 전달한다. */
+    public static List<DecodedEvent> decodeBatch(long[] tStarts, long[] tEnds, double[][] probs,
+            double[] pressureDeltas, ModelSpec.DecodingParams params, long sessionStartNs, long sessionEndNs) {
+        int count = tStarts.length;
+        if (tEnds.length != count || probs.length != count
+                || (pressureDeltas != null && pressureDeltas.length != count)
+                || (pressureDeltas == null && params.pressureDeltaIndex >= 0)
+                || (count > 0 && (tStarts[0] < sessionStartNs || tEnds[count - 1] > sessionEndNs))) {
+            throw new IllegalArgumentException("Inconsistent decoder inputs");
+        }
         StreamingDecoder dec = new StreamingDecoder(params);
+        dec.markSessionStart(sessionStartNs);
         List<DecodedEvent> out = new ArrayList<>();
         for (int i = 0; i < tStarts.length; i++) {
-            DecodedEvent ev = dec.onWindow(tStarts[i], tEnds[i], probs[i]);
+            DecodedEvent ev = dec.onWindow(tStarts[i], tEnds[i], probs[i],
+                    pressureDeltas == null ? Double.NaN : pressureDeltas[i]);
             if (ev != null) out.add(ev);
         }
-        DecodedEvent last = dec.flush();
+        DecodedEvent last = dec.flush(sessionEndNs);
         if (last != null) out.add(last);
         return out;
     }
@@ -122,6 +173,7 @@ public final class EventDecoder {
         private long lastEndNs = -1;
         private String lastLabel;
         private double lastScore;
+        private double lastDelta;
         private boolean supported;
 
         public StreamingDecoder(ModelSpec.DecodingParams params) {
@@ -136,17 +188,27 @@ public final class EventDecoder {
 
         /** 창 1개를 처리하고, 방금 확정 종료된 사건이 있으면 반환(없으면 null). */
         public DecodedEvent onWindow(long tStartNs, long tEndNs, double[] probs) {
+            if (params.pressureDeltaIndex >= 0) {
+                throw new IllegalArgumentException("Expected raw prs_delta_2s for gated decoder");
+            }
+            return onWindow(tStartNs, tEndNs, probs, Double.NaN);
+        }
+
+        public DecodedEvent onWindow(long tStartNs, long tEndNs, double[] probs, double deltaHpa) {
             String lbl = pickLabel(probs, params, scoreBuf);
             double sc = scoreBuf[0];
             if (!params.requirePair) return accept(tStartNs, tEndNs, lbl, sc);
 
             long window = tEndNs - tStartNs;
-            if (window != 2_000_000_000L || tStartNs < lastEndNs) {
+            if (window != 2_000_000_000L || tStartNs < lastEndNs
+                    || (params.pressureDeltaIndex >= 0 && lastEndNs >= 0
+                    && (tStartNs - lastEndNs) % window != 0)) {
                 throw new IllegalArgumentException("Expected ordered 2 s windows");
             }
             markSessionStart(tStartNs);
             boolean pair = tStartNs == lastEndNs && !"neither".equals(lbl) && lbl.equals(lastLabel);
             DecodedEvent emitted = null;
+            Run previous = pending;
             if (pair) {
                 // 첫 창을 소급 인정하고 이후의 연속 창은 한 번씩만 점수에 포함한다.
                 if (!supported) emitted = accept(tStartNs - window, tStartNs, lbl, lastScore);
@@ -157,6 +219,14 @@ public final class EventDecoder {
                 emitted = pending.toEventIfValid(minDurNs);
                 pending = null;
             }
+            if (pending != null && params.pressureDeltaIndex >= 0) {
+                // 새 후보는 직전 창부터 시작한다. 기존 후보라면 직전 창은 이미 누적했다.
+                // 건너뛴 격자는 구간 길이의 분모에만 포함하고 연속 지지로 보지 않는다.
+                if (previous != pending) pending.observe(lastDelta);
+                pending.observe(deltaHpa);
+                if (pair) pending.checkpoint(params);
+            }
+            lastDelta = deltaHpa;
             supported = pair;
             lastLabel = lbl;
             lastEndNs = tEndNs;
