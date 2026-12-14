@@ -23,9 +23,11 @@ import com.gilteuim.logger.collect.Prefs;
 import com.gilteuim.logger.core.LabelTiming;
 import com.gilteuim.logger.core.ProgressCalc;
 import com.gilteuim.logger.core.RoutePlan;
+import com.gilteuim.logger.core.SplitRole;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.ProgressRepo;
+import com.gilteuim.logger.data.SessionEntity;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.MaterialColors;
 
@@ -55,6 +57,7 @@ public class CollectActivity extends BaseActivity {
     // 진행률: 종료된 세션 이벤트(백그라운드 1회 로드) + 현재 세션 이벤트(마킹 때마다 다시 집계)
     private List<ProgressCalc.Ev> baseline;
     private String baselineFor;
+    private SessionEntity customSession;
     private ProgressCalc.Result res;
     private int lastVersion = -1;
 
@@ -220,7 +223,8 @@ public class CollectActivity extends BaseActivity {
         if (stopping) nextRec.setText(R.string.stopping_msg);
         if (getSupportActionBar() != null) {
             RoutePlan.Station st = RoutePlan.byCode(AppState.sessionBuildingCode);
-            getSupportActionBar().setSubtitle((st != null ? st.name + " · " : "") + Labels.carryShort(this, AppState.sessionCarry));
+            String title = st != null ? st.name : customSession != null ? customSession.buildingName : null;
+            getSupportActionBar().setSubtitle((title == null ? "" : title + " · ") + Labels.carryShort(this, AppState.sessionCarry));
         }
     }
 
@@ -270,6 +274,11 @@ public class CollectActivity extends BaseActivity {
         if (code == null || code.equals(baselineFor)) return;
         baselineFor = code;
         baseline = null;
+        customSession = null;
+        if (RoutePlan.byCode(code) == null) {
+            if (code.startsWith("custom_")) customSession = dao.session(AppState.sessionId);
+            return;
+        }
         io.execute(() -> {
             List<ProgressCalc.Ev> evs = ProgressRepo.finishedEvents(dao, code);
             runOnUiThread(() -> {
@@ -285,7 +294,9 @@ public class CollectActivity extends BaseActivity {
         if (st == null) { // 경로 계획에 없는 건물(dev_home 등): 진행률 없이 버튼만
             res = null;
             btnMovingWalk.setVisibility(View.VISIBLE);
-            nextRec.setText(R.string.next_rec_no_plan);
+            if (customSession == null) nextRec.setText(R.string.next_rec_no_plan);
+            else if (SplitRole.TRAIN.equals(customSession.splitRole)) nextRec.setText(R.string.place_train);
+            else nextRec.setText(customSession.splitRole);
             for (int i = 0; i < kindBtn.length; i++) styleKind(i, null);
             return;
         }

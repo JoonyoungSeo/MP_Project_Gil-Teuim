@@ -21,9 +21,11 @@ import com.gilteuim.logger.collect.DeviceInfo;
 import com.gilteuim.logger.collect.Prefs;
 import com.gilteuim.logger.core.ProgressCalc;
 import com.gilteuim.logger.core.RoutePlan;
+import com.gilteuim.logger.core.SplitRole;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
 import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.data.CollectionPlaces;
 import com.gilteuim.logger.data.ProgressRepo;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
@@ -41,8 +43,10 @@ import java.util.concurrent.Executors;
  */
 public class StationActivity extends BaseActivity {
     public static final String EXTRA_STATION = "station";
+    public static final String EXTRA_PLACE_ID = "place_id";
     private static final int[] CARRY_IDS = {R.id.carry_hand_view, R.id.carry_hand_swing, R.id.carry_pocket, R.id.carry_bag};
 
+    private long placeId;
     private AppDao dao;
     private RoutePlan.Station st;
     private ChipGroup carryGroup;
@@ -59,23 +63,33 @@ public class StationActivity extends BaseActivity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         st = RoutePlan.byCode(getIntent().getStringExtra(EXTRA_STATION));
-        if (st == null) { finish(); return; }
+        dao = AppDatabase.get(this).dao();
+        placeId = getIntent().getLongExtra(EXTRA_PLACE_ID, -1);
+        BuildingEntity place = st == null ? selectedBuilding() : null;
+        if (st == null && (place == null || needsStationCard(place))) { finish(); return; }
         setContentView(R.layout.activity_station);
         setSupportActionBar(findViewById(R.id.toolbar));
         enableUp();
-        getSupportActionBar().setTitle(st.name);
-        dao = AppDatabase.get(this).dao();
-
-        ((TextView) findViewById(R.id.station_badge_line)).setText(getString(R.string.station_title_fmt, st.name, st.splitRole));
-        TextView hint = findViewById(R.id.station_hint);
-        String h = "bupyeong_stn".equals(st.code) ? getString(R.string.station_reid_hint)
-                : "ganseok_stn".equals(st.code) ? getString(R.string.station_external_lock) : null;
-        hint.setVisibility(h == null ? View.GONE : View.VISIBLE);
-        if (h != null) hint.setText(h);
+        getSupportActionBar().setTitle(st != null ? st.name : place.name);
+        TextView badge = findViewById(R.id.station_badge_line);
+        if (st != null) {
+            badge.setText(getString(R.string.station_title_fmt, st.name, st.splitRole));
+            TextView hint = findViewById(R.id.station_hint);
+            String h = "bupyeong_stn".equals(st.code) ? getString(R.string.station_reid_hint)
+                    : "ganseok_stn".equals(st.code) ? getString(R.string.station_external_lock) : null;
+            hint.setVisibility(h == null ? View.GONE : View.VISIBLE);
+            if (h != null) hint.setText(h);
+        } else {
+            badge.setText(R.string.place_hint);
+            findViewById(R.id.station_progress).setVisibility(View.GONE);
+            findViewById(R.id.rows).setVisibility(View.GONE);
+            ((TextView) findViewById(R.id.carry_title)).setText(R.string.carry);
+        }
         bar = findViewById(R.id.station_progress);
         rows = findViewById(R.id.rows);
         carryGroup = findViewById(R.id.carry_group);
         for (int i = 0; i < CARRY_IDS.length; i++) ((Chip) findViewById(CARRY_IDS[i])).setText(Labels.carryShort(this, RoutePlan.CARRIES[i]));
+        if (st == null && b == null) carryGroup.check(CARRY_IDS[0]);
         carryGroup.setOnCheckedStateChangeListener((g, ids) -> { if (!suppressCarryListener) carryTouched = true; });
         ((MaterialButton) findViewById(R.id.btn_start_big)).setOnClickListener(v -> onStartClicked());
     }
@@ -153,6 +167,19 @@ public class StationActivity extends BaseActivity {
     }
 
     // ---- 세션 시작 (기존 수집 시작 흐름과 동일: 권한 → 위치 설정 확인 → 서비스 시작) ----
+    private BuildingEntity selectedBuilding() {
+        if (st != null) return dao.buildingByCode(st.code);
+        BuildingEntity place = dao.building(placeId);
+        return CollectionPlaces.isCustom(place) ? place : null;
+    }
+
+    private boolean needsStationCard(BuildingEntity place) {
+        RoutePlan.Station required = CollectionPlaces.requiredStation(place.name);
+        if (required == null) return false;
+        Toast.makeText(this, getString(R.string.place_reserved, required.name), Toast.LENGTH_LONG).show();
+        return true;
+    }
+
     private void onStartClicked() {
         if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
         if (AppState.detecting || AppState.detectStopping) {
@@ -163,7 +190,6 @@ public class StationActivity extends BaseActivity {
             Toast.makeText(this, R.string.diag_running_blocked, Toast.LENGTH_LONG).show();
             return;
         }
-        if (dao.buildingByCode(st.code) == null) { Toast.makeText(this, R.string.station_missing, Toast.LENGTH_LONG).show(); return; }
         List<String> need = new ArrayList<>();
         for (String p : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
                 Manifest.permission.POST_NOTIFICATIONS}) {
@@ -192,8 +218,15 @@ public class StationActivity extends BaseActivity {
     }
 
     private void launchSession(boolean forceReduced) {
-        BuildingEntity bld = dao.buildingByCode(st.code);
-        if (bld == null) { Toast.makeText(this, R.string.station_missing, Toast.LENGTH_LONG).show(); return; }
+        if (AppState.collecting) { startActivity(new Intent(this, CollectActivity.class)); return; }
+        BuildingEntity bld = selectedBuilding();
+        if (bld == null) {
+            Toast.makeText(this, st == null ? R.string.place_missing : R.string.station_missing, Toast.LENGTH_LONG).show();
+            return;
+        }
+        // 권한 대기 중 고급 화면에서 이름이 바뀌었을 수 있어 저장할 이름으로 다시 검사한다.
+        if (st == null && needsStationCard(bld)) { finish(); return; }
+        String code = st == null ? SplitRole.customCode(bld.id) : st.code;
         int checked = carryGroup.getCheckedChipId();
         String carry = RoutePlan.CARRIES[0];
         for (int i = 0; i < CARRY_IDS.length; i++) if (CARRY_IDS[i] == checked) carry = RoutePlan.CARRIES[i];
@@ -201,8 +234,8 @@ public class StationActivity extends BaseActivity {
         Intent i = new Intent(this, CollectionService.class).setAction(CollectionService.ACTION_START)
                 .putExtra(CollectionService.EXTRA_BUILDING_ID, bld.id)
                 .putExtra(CollectionService.EXTRA_BUILDING_NAME, bld.name)
-                .putExtra(CollectionService.EXTRA_BUILDING_CODE, st.code)
-                .putExtra(CollectionService.EXTRA_SPLIT_ROLE, st.splitRole) // 역에서 자동 지정(간석역 test_external 고정)
+                .putExtra(CollectionService.EXTRA_BUILDING_CODE, code)
+                .putExtra(CollectionService.EXTRA_SPLIT_ROLE, st == null ? SplitRole.defaultFor(code) : st.splitRole) // 역에서 자동 지정(간석역 test_external 고정)
                 .putExtra(CollectionService.EXTRA_FLOOR, "")
                 .putExtra(CollectionService.EXTRA_LOBBY, "")
                 .putExtra(CollectionService.EXTRA_CARRY, carry)
