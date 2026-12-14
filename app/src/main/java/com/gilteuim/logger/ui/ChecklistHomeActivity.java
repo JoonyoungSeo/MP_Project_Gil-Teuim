@@ -8,8 +8,14 @@ import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import androidx.appcompat.app.AlertDialog;
 
 import com.gilteuim.logger.R;
 import com.gilteuim.logger.collect.AppState;
@@ -19,6 +25,8 @@ import com.gilteuim.logger.core.ProgressCalc;
 import com.gilteuim.logger.core.RoutePlan;
 import com.gilteuim.logger.data.AppDao;
 import com.gilteuim.logger.data.AppDatabase;
+import com.gilteuim.logger.data.BuildingEntity;
+import com.gilteuim.logger.data.CollectionPlaces;
 import com.gilteuim.logger.data.Presets;
 import com.gilteuim.logger.data.ProgressRepo;
 import com.gilteuim.logger.geofence.GeofenceManager;
@@ -26,6 +34,8 @@ import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,7 +70,8 @@ public class ChecklistHomeActivity extends BaseActivity {
 
         banner = findViewById(R.id.running_banner);
         banner.setOnClickListener(v -> startActivity(new Intent(this, CollectActivity.class)));
-        android.widget.LinearLayout host = findViewById(R.id.cards);
+        findViewById(R.id.btn_add_place).setOnClickListener(this::addPlace);
+        LinearLayout host = findViewById(R.id.cards);
         LayoutInflater inf = LayoutInflater.from(this);
         for (RoutePlan.Station st : RoutePlan.STATIONS) {
             View card = inf.inflate(R.layout.item_station_card, host, false);
@@ -74,13 +85,70 @@ public class ChecklistHomeActivity extends BaseActivity {
         super.onResume();
         banner.setVisibility(AppState.collecting ? View.VISIBLE : View.GONE);
         for (RoutePlan.Station st : RoutePlan.STATIONS) render(st); // 캐시(없으면 빈 상태)로 즉시 그리고
-        loadFinished();                                              // 백그라운드에서 최신 집계를 읽어 다시 그린다
+        renderPlaces();
+        loadFinished();
         GeofenceManager.syncIfChanged(this, null);
     }
 
     @Override protected void onDestroy() {
         io.shutdown();
         super.onDestroy();
+    }
+
+    private void renderPlaces() {
+        LinearLayout host = findViewById(R.id.places);
+        host.removeAllViews();
+        List<BuildingEntity> places = dao.buildings();
+        // 새로 추가한 장소가 항상 추가 버튼 바로 위에 나타나도록 등록 순서로 표시한다.
+        places.sort(java.util.Comparator.comparingLong(b -> b.id));
+        for (BuildingEntity b : places) {
+            if (!CollectionPlaces.isCustom(b)) continue;
+            View card = getLayoutInflater().inflate(R.layout.item_collection_place, host, false);
+            ((TextView) card.findViewById(R.id.place_title)).setText(b.name);
+            card.setOnClickListener(v -> {
+                if (AppState.collecting) {
+                    startActivity(new Intent(this, CollectActivity.class));
+                    return;
+                }
+                startActivity(new Intent(this, StationActivity.class).putExtra(StationActivity.EXTRA_PLACE_ID, b.id));
+            });
+            host.addView(card);
+        }
+        findViewById(R.id.places_title).setVisibility(host.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void addPlace(View button) {
+        button.setEnabled(false);
+        View form = getLayoutInflater().inflate(R.layout.dialog_collection_place, null);
+        TextInputLayout field = form.findViewById(R.id.place_field);
+        TextInputEditText name = form.findViewById(R.id.place_name);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(R.string.place_dialog).setView(form)
+                .setNegativeButton(R.string.cancel, null).setPositiveButton(R.string.save, null).create();
+        dialog.setOnDismissListener(d -> button.setEnabled(true));
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(save -> {
+            String input = CollectionPlaces.clean(String.valueOf(name.getText()));
+            if (input.isEmpty()) {
+                field.setError(getString(R.string.place_empty));
+                return;
+            }
+            if (CollectionPlaces.add(AppDatabase.get(this), input) == null) {
+                field.setError(getString(R.string.place_duplicate));
+                return;
+            }
+            save.setEnabled(false);
+            dialog.dismiss();
+            renderPlaces();
+            ScrollView scroll = findViewById(R.id.checklist_scroll);
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        }));
+        name.setOnEditorActionListener((v, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_DONE) return false;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            return true;
+        });
+        name.requestFocus();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
     }
 
     private void loadFinished() {

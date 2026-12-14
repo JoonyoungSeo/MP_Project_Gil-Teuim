@@ -207,4 +207,14 @@
     <string name="stop_confirm_title">세션을 종료할까요?</string>
     <string name="stop_confirm_msg">종료하면 동기음이 울리고 파일이 저장됩니다.</string>
     <string name="unit_min">%1$s분</string>
+    <string name="places_title">내 장소</string>
+    <string name="add_place">＋ 장소 추가</string>
+    <string name="place_dialog">장소 추가</string>
+    <string name="place_name">장소 이름</string>
+    <string name="place_example">예: 시내 걷기, 카페\n층과 로비는 고급 메뉴에서 설정할 수 있습니다.</string>
+    <string name="place_empty">장소 이름을 입력해 주세요.</string>
+    <string name="place_duplicate">이미 등록된 이름입니다. 다른 이름을 입력해 주세요.</string>
+    <string name="place_missing">등록한 장소를 찾을 수 없습니다.</string>
+    <string name="place_train">학습용 · train</string>
+    <string name="place_hint">학습용(train)으로 저장됩니다. 기본 4개 역의 목표에는 포함되지 않습니다.</string>
 </resources>
