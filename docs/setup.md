@@ -56,7 +56,9 @@ adb -s "$SERIAL" install -r app/build/outputs/apk/field/app-field.apk
 
 - Java와 XML Views, Material 3 다이내믹 컬러, Room 2.8.5(`annotationProcessor`, DB 버전 4)를 쓴다. [공통 패키지](../app/src/main/java/com/gilteuim/logger/)의 `ui/`에 홈·수집·세션·편집·진단·설정 화면과 `TimelineView`가 있다. `data/`는 건물·층·로비, 세션·이벤트 이력, 탑승 후보와 시설을 관리한다.
 - `debug`는 [실측 학습 모델](../app/src/debug/assets/model_export.json)과 [판정 설정](../app/src/debug/assets/decoder_config.json)을 함께 읽는다. [공통 자산](../app/src/main/assets/model_export.json)은 합성 데이터 기반 시험용 모델이다. 100Hz 격자에서 0.5초 초과 공백을 결측 처리하고 2초마다 70개 특징을 계산한다.
-- 같은 수단의 확률이 두 구간 연속 0.7 이상이면 첫 구간부터 탑승으로 본다. 같은 수단의 6초 이하 공백을 합치고 12초 이상인 탑승을 남긴다. 시작은 4초 앞당기고 끝은 약 0.725초 늦추되 감지 시간 안으로 제한한다. `AdaptiveRideTest`에서 자산 해시, 경계 보정과 종료 처리를 검사한다.
+- 같은 수단의 확률이 두 구간 연속 0.7 이상이면 첫 구간부터 탑승 후보로 본다. 같은 수단의 6초 이하 공백을 합치고 12초 이상인 구간만 검사한다.
+- 시각을 보정하기 전에 병합된 공백까지 포함해 2초별 기압 변화량을 더한다. 합의 절댓값이 0.28 hPa 이상이고 각 변화량의 절댓값을 더한 값의 60% 이상이어야 한다. 유효한 기압값이 80% 미만이면 이 검사를 건너뛴다.
+- 통과한 구간의 시작은 4초 앞당기고 끝은 약 0.221초 늦추되 감지 시간 안으로 제한한다. 역을 나갈 때 마지막 구간에도 같은 규칙을 적용하고, 확인할 탑승이 남아 있으면 방문당 한 번만 묻는다.
 - `DetectionEngineParityTest`는 [참조 벡터](../app/src/test/resources/)의 `java_reference_vectors.json`, `raw_stream_reference.json`, `decoding_reference.json`, `gbm_reference_vectors.json`을 이용한다. 특징 허용 오차는 1e-6, 확률은 1e-5다. 기존 기기 점검에서 기록한 창당 약 1 ms는 처리 시간이며 실측 탑승 정확도와는 별개다.
 - `GeofencingClient`에는 명시적인 가변 PendingIntent를 전달하고 재부팅 후 재등록을 시도한다. `debug`의 [방문 확인 화면](../app/src/debug/java/com/gilteuim/logger/visit/VisitActivity.java)은 알림에 연결된 방문의 미확인 탑승만 다룬다. 단건 알림의 즉시 응답은 `VisitAnswer`에서 처리한다.
 
